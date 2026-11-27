@@ -87,9 +87,7 @@ ignore a finding and to state that a line must be reported:
 | `lockstringer` | `+lockstringerignore` | `+lockstringerfail` | |
 | `lockgap` | `+lockgapignore` | `+lockgapfail` | |
 
-An expected failure is written `+<analyzer>fail`, optionally followed by
-`=substring`, which matches a substring of the failure message; several expected
-failures can be separated with `|`. See [Testing](#testing).
+See [Testing](#testing) for the syntax of an expected failure.
 
 ### More than one annotation on a comment
 
@@ -982,8 +980,8 @@ A list, not an inference:
     `Get`, `List`, `Watch`, `Create`, `Update`, `UpdateStatus`, `Delete`,
     `DeleteCollection`, `Patch`, `Apply`, `ApplyStatus`, `Do`, `DoRaw` or
     `Stream`, in `k8s.io/client-go/kubernetes`, `rest`, `dynamic`, `discovery`
-    or `metadata` (matched by package prefix and method name, `isK8sRequest`,
-    `lockblocking.go:327`). Accessors such as `CoreV1()` are not waits.
+    or `metadata` (matched by package prefix and method name). Accessors such as
+    `CoreV1()` are not waits.
 
 A `select` WITH a default never waits, and the distinction is taken from the
 SSA form rather than guessed at from the syntax. That is what makes the
@@ -1429,7 +1427,7 @@ The messages this document quotes, by analyzer:
 | `lockorder` | `lockorder skipped this function: checklocks gave up on it (...)`; for a literal, `checklocks gave up on the function around it` | [When checklocks gives up](#when-checklocks-gives-up) |
 | `lockorder` | `acquiring X (via f) while holding Y: the declared order has X before Y` | [lockorder](#lockorder) |
 | `lockorder` | `acquiring X (via f) while holding X: two locks of one class must not nest` | [lockorder](#lockorder) |
-| `lockorder` | `(*W).Lock is a lock method of class W with no +checklocksacquire annotation: lockorder and lockblocking do not see the lock it takes` | [Lock wrappers and forwarders](#lock-wrappers-and-forwarders) |
+| `lockorder`, `lockblocking` | `(*W).Lock is a lock method of class W with no +checklocksacquire annotation: lockorder and lockblocking do not see the lock it takes` | [Lock wrappers and forwarders](#lock-wrappers-and-forwarders) |
 | `lockorder` | `lock order declarations contain a cycle through class "A" (declared in p, q)` | [Cycles in the declared order](#cycles-in-the-declared-order) |
 | `lockorder` | `invalid lockorder annotation: want "A < B", got ...` | [lockorder](#lockorder) |
 | `lockorder` | `class "A" cannot precede itself` | [lockorder](#lockorder) |
