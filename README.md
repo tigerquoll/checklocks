@@ -1,5 +1,7 @@
 # checklocks
 
+## What it is
+
 Checklocks is an analyzer for lock and atomic constraints. The analyzer relies
 on explicit annotations to identify fields that should be checked for access.
 
@@ -17,144 +19,108 @@ still working their way upstream.
 > to a permanent home later, so avoid depending on this exact path in anything
 > that would be expensive to change. Fixes made here are intended for upstream.
 
-## Provenance
-
-Derived from [google/gvisor](https://github.com/google/gvisor) `tools/checklocks`
-at commit
-[`1919d96`](https://github.com/google/gvisor/commit/1919d9633a18b204f8ab29dbae3c3b90bc93f07d),
-Apache License 2.0. Original copyright headers are retained; see `NOTICE`.
-
-The base import is a single commit, and each fix is a separate commit on top, so
-`git log` shows exactly what diverges from upstream. The fixes are:
-
-| Fix | Upstream |
-| --- | --- |
-| Panic on cross-package use of unexported global guards | [google/gvisor#14078](https://github.com/google/gvisor/pull/14078), filed |
-| Pointer-typed global guards resolved through the pointer | [tigerquoll/gvisor#3](https://github.com/tigerquoll/gvisor/pull/3), pending |
-| Guard annotations on package-level variable declarations | [tigerquoll/gvisor#4](https://github.com/tigerquoll/gvisor/pull/4), pending |
-
-The `checklocks` analyzer is otherwise unmodified apart from what standing
-alone requires: the analyzer package moved to the repository root, import paths
-were rewritten, and the bazel `BUILD` files were dropped.
-
-Also applied to `checklocks` itself, and not yet filed upstream: calls to a
-function that returns a package-level variable resolve to that variable, so an
-annotation naming the variable and a lock reached through the accessor unify.
-
-Added here rather than derived from gVisor: the `lockstringer` analyzer, the
-`go test` driver, and the multi-analyzer binary. The self-check machinery that
-`checklocks` uses for its own corpus was generalised so that each analyzer has
-its own `+<analyzer>fail` marker, which is the only change to its behaviour and
-is not observable in its output.
-
 ## Installation
+
+Requires Go 1.26 or later.
 
 ```sh
 go install github.com/tigerquoll/checklocks/cmd/checklocks@latest
 ```
 
-## Usage
+## Quick start
 
-The binary is a `go vet` tool running every analyzer in this module. If
+The binary is a `go vet` tool carrying every analyzer in this module. If
 installed to the default path:
 
 ```sh
-go vet -vettool=$HOME/go/bin/checklocks ./...
+go vet -vettool=$(go env GOPATH)/bin/checklocks ./...
+```
+
+The binary also runs standalone, without `go vet`:
+
+```sh
+checklocks ./...
 ```
 
 ### Analyzers
 
-| Analyzer | What it checks |
-| --- | --- |
-| `checklocks` | lock and atomic constraints, from annotations on fields and functions |
-| `lockstringer` | lock hazards in lazily evaluated methods such as `String` |
-| `lockorder` | acquisition order between declared lock classes |
-| `lockblocking` | waiting while a lock class is held |
+| Analyzer | What it checks | Default |
+| --- | --- | --- |
+| `checklocks` | lock and atomic constraints, from annotations on fields and functions | on |
+| `lockstringer` | lock hazards in lazily evaluated methods such as `String` | on |
+| `lockorder` | acquisition order between declared lock classes | on (silent until classes are declared; same-class nesting is reported even with no order declared) |
+| `lockblocking` | waiting while a lock class is held | on (silent until classes are declared) |
+| `lockgap` | a lock released and taken again within one function | **off**: `-lockgap.enable=true` |
 
 Each may be turned off by name, which is how a project adopts one at a time:
 
 ```sh
-go vet -vettool=$HOME/go/bin/checklocks -lockstringer=false ./...
+go vet -vettool=$(go env GOPATH)/bin/checklocks -lockstringer=false ./...
 ```
 
 A disabled analyzer still runs when another one requires it, so disabling
 `checklocks` silences its diagnostics without depriving `lockstringer` of the
 guard annotations it reads.
 
-If the `+lockorder:` declarations a package sees, its own and those of its
-imports, form a cycle, `lockorder` reports it in that package, naming the
-packages that declared it, leaves the declarations on the cycle out of the
-order, and checks everything else. An importer whose own declarations close a
-larger cycle leaves out every declaration on that cycle, including the ones it
-imports. The report has no source position, so an ignore cannot silence it; fix
-the declarations.
+### Flags in CI
 
-### Flags
-
-Each analyzer's own flags are namespaced under its name:
-
-*   `-checklocks.inferred` (default true): suggest annotations for fields that
-    are observed to be accessed under a lock most of the time. The suggestions
-    are based on observation ratios and so are sensitive to unrelated nearby
-    changes; a project gating CI on the analyzer will generally want
-    `-checklocks.inferred=false` plus deliberate annotation.
-*   `-checklocks.atomic` (default true): enable the atomic access checks.
-*   `-checklocks.wrappers` (default true): report diagnostics that have no
-    source position. These are about the call inside a bound-method wrapper
-    (a method value such as `f := t.M`): a lock-op method value other than one
-    a declared function only returns, a method value of an annotated non-lock
-    method (escaping or called locally), and a lock-op method value whose
-    method has a precondition; and the recover block of a
-    `+checklocksreturnsfresh` function with a `defer`.
-    An ignore on the enclosing function suppresses the wrapper ones, and
-    `-checklocks.wrappers=false` drops them when the output must be clean.
-    gVisor excludes them by configuration. A
-    function's implicit return is reported at its closing brace, so an
-    annotation on that line applies to it, and to anything else reported on
-    that line, such as the call in `}()`. The `continue` paths of a
-    range-over-func loop body are reported at the body's closing brace.
-*   `-lockstringer.methods` (default empty): comma separated additional method
-    names to treat as lazily evaluated, for a project specific interface.
-*   `-lockorder.hierarchy` (default **false**): also check the direction of
-    nesting within a hierarchical class; see below.
-*   `-lockorder.hierarchyinfer` (default false): with `-lockorder.hierarchy`,
-    treat a field of the type's own type as the parent edge when none is
-    annotated.
+A project gating CI on the analyzer will generally want the suggestions and the
+diagnostics with no source position off:
 
 ```sh
-go vet -vettool=$HOME/go/bin/checklocks \
+go vet -vettool=$(go env GOPATH)/bin/checklocks \
 	-checklocks.inferred=false -checklocks.wrappers=false ./...
 ```
 
-> **Flag names changed when the second analyzer was added.** The binary runs
-> several analyzers now, so `go vet` requires each flag to name its analyzer:
-> `-inferred=false` is now `-checklocks.inferred=false`, and likewise for
-> `-atomic` and `-wrappers`. The old spellings are rejected outright rather than
-> ignored, so a stale command line fails loudly rather than silently analyzing
-> with different settings.
+Every flag is listed in the [Flags](#flags) reference.
 
-## Annotations
+## Annotation syntax
 
-This analyzer supports annotations for atomic access and lock enforcement, in
-order to allow for mixed semantics. These are first described separately, then
-the combination is discussed.
+These rules are shared by every analyzer. Each analyzer has its own markers to
+ignore a finding and to state that a line must be reported:
 
-### Atomic Access Enforcement
+| Analyzer | Ignore | Expected failure (test corpus) | Force |
+| --- | --- | --- | --- |
+| `checklocks` | `+checklocksignore` | `+checklocksfail` | `+checklocksforce` |
+| `lockorder` | `+lockorderignore` | `+lockorderfail` | |
+| `lockblocking` | `+lockblockingignore` | `+lockblockingfail` | |
+| `lockstringer` | `+lockstringerignore` | `+lockstringerfail` | |
+| `lockgap` | `+lockgapignore` | `+lockgapfail` | |
 
-Individual struct members may be noted as requiring atomic access. These
-annotations are of the form `+checkatomic`, for example:
+An expected failure is written `+<analyzer>fail`, optionally followed by
+`=substring`, which matches a substring of the failure message; several expected
+failures can be separated with `|`. See [Testing](#testing).
+
+### More than one annotation on a comment
+
+A comment may carry several annotations, separated by a space:
 
 ```go
-type foo struct {
-  // +checkatomic
-  bar int32
-}
+other.value = <-other.ch // +checklocksignore +lockblockingignore
 ```
 
-This will ensure that all accesses to bar are atomic, with the exception of
-operations on newly allocated objects (when detectable).
+This matters where the analyses meet. One line can be a finding in two of their
+terms, and before a comment could carry two annotations the second one had to
+go on the FUNCTION, which silences the whole body rather than the line. On one
+real code base that widened two suppressions to two entire functions, and a
+wait added to either of them later would have been silenced with them.
 
-## Lock Enforcement
+The separator is a space before the plus, because an annotation always begins
+with one while a payload may contain spaces of its own: `+lockorder:A < B` and
+a failure message are each one annotation. A payload containing `" +"` would be
+split, which no annotation defined here can produce.
+
+The comment must still BEGIN with an annotation. A comment that mentions one in
+passing is prose, and prose about annotations is common in a code base that
+uses them.
+
+## checklocks
+
+This analyzer supports annotations for atomic access and lock enforcement, in
+order to allow for mixed semantics. Lock enforcement is described first, then
+atomic access, then the combination.
+
+### Guarded fields and globals
 
 Individual struct members may be protected by annotations that indicate locking
 requirements for accessing members. These annotations are of the form
@@ -188,38 +154,6 @@ Package-level variables may be guarded in the same way. The annotation may be
 attached to the variable declaration or, within a parenthesized declaration, to
 the individual variable.
 
-A type that wraps a lock may be declared to be one, with
-`+checklockslocktype` on the type. Its `Lock`, `Unlock`, `RLock`, `RUnlock`,
-`NestedLock`, `NestedUnlock` and `DowngradeLock` methods then become
-primitives: they are intercepted at each call site exactly as the standard
-ones are, and their own bodies are not analyzed, because the body of a
-primitive is the implementation of a lock rather than a critical section.
-
-```go
-// +checklockslocktype
-type Guard struct {
-    mu sync.Mutex
-}
-
-func (g *Guard) Lock()   { g.mu.Lock() }
-func (g *Guard) Unlock() { g.mu.Unlock() }
-```
-
-Whether the type behaves as a `Mutex` or an `RWMutex` is taken from the type
-itself: it has an `RLock` method or it does not.
-
-A forwarder on a type with a lock class must carry `+checklocksacquire:x.mu` or
-`+checklocksrelease:x.mu` (`+checklocksacquireread` and `+checklocksreleaseread`
-for the read side) to count as a lock operation for lockorder and lockblocking.
-A bare `+checklocksignore` hides the lock from them, and both analyzers warn once
-per package: at the forwarder's declaration, or at its first call in source
-order when it is declared in another package. `+lockorderignore` and
-`+lockblockingignore` silence that warning on the line they are written on.
-Declaring the type with `+checklockslocktype` is the alternative for a lock type
-with no guarded fields. A `+checklocksignore` on a forwarder is read at every
-call site, so it also suppresses the "already held" and "not held" diagnostics for every user of the
-lock; declaring the type gets those back.
-
 The locks must be resolvable within the scope of the declaration. This means the
 lock must refer to one of:
 
@@ -229,39 +163,65 @@ lock must refer to one of:
 *   A lock resolvable from a global struct (e.g. globalX.mu).
 
 An unexported global lock is enforceable only within the package that declares
-it. Export data does not carry unexported package-level variables, so the lock
-cannot be resolved elsewhere and the annotation is silently skipped at use sites
-in other packages. Export the lock if cross-package enforcement is required.
+it; see [Unexported global locks](#unexported-global-locks).
 
-A function that does nothing but return a package-level variable is treated as
-naming that variable, so a lock reached through the accessor's result is the
-same lock as one named directly:
+Checks may be elided on newly allocated objects, as they are for
+[atomic access](#atomic-access).
+
+### Atomic access
+
+Individual struct members may be noted as requiring atomic access. These
+annotations are of the form `+checkatomic`, for example:
 
 ```go
-var instance = &foo{}
-
-func getInstance() *foo { return instance }
-
-// +checklocksexclude:instance.mu
-func doThing() { ... }
-
-func caller() {
-    f := getInstance()
-    f.mu.Lock()
-    doThing()   // reported: instance.mu is held
-    f.mu.Unlock()
+type foo struct {
+  // +checkatomic
+  bar int32
 }
 ```
 
-The function must have exactly one return, of exactly one value, and that value
-must be the variable or a load of it. A function that may return either of two
-variables is not treated this way. Statements before the return are not
-examined, so the accessor of a lazily initialised singleton, which runs an
-initialiser and then returns the variable, is included.
+This will ensure that all accesses to bar are atomic, with the exception of
+operations on newly allocated objects (when detectable).
 
-Like atomic access enforcement, checks may be elided on newly allocated objects.
+`-checklocks.atomic` (default true) reports atomic operations on fields that
+are not annotated `+checkatomic`. Fields annotated `+checkatomic` are checked
+whatever this flag says.
 
-### Guarding a Whole Structure
+#### Mixed atomic access and lock enforcement
+
+Some members may allow read-only atomic access, but be protected against writes
+by a mutex. Generally, this imposes the following requirements:
+
+For a read, one of the following must be true:
+
+1.  The lock must be held.
+1.  The access is atomic.
+
+For a write, both of the following must be true:
+
+1.  The lock must be held.
+1.  The write must be atomic.
+
+In order to annotate a relevant field, simply apply *both* annotations from
+above. For example:
+
+```go
+type foo struct {
+  mu sync.Mutex
+  // +checklocks:mu
+  // +checkatomic
+  bar int32
+}
+```
+
+This enforces that the preconditions above are upheld.
+
+This also applies to atomic wrapper types (for example, atomic.Int32). In the
+mixed case, lock-free access is limited to read-only atomic operations such as
+Load. Any atomic write operation (for example, Store, Swap, or Add) requires the
+lock to be held.
+
+### Guarding a whole structure
 
 A structure whose fields are guarded by one lock can say so once, on the
 structure, instead of once per field:
@@ -320,7 +280,7 @@ a banner over a run of fields would have to guess where the run ends, and the
 boundary would move when someone added a field or a comment. An exemption says
 which fields are outside the rule, in the one place a reader looks for it.
 
-### Function Annotations
+### Function annotations
 
 The `+checklocks` annotation may apply to functions. For example:
 
@@ -336,12 +296,13 @@ The field provided in the `+checklocks` annotation must be resolvable as one of:
 *   A global lock (e.g. globalMu).
 *   A lock resolvable from a global struct (e.g. globalX.mu).
 *   A lock on a value recovered from a parameter by a type assertion (e.g.
-    event.Args[0].(*Application).mu); see below.
+    event.Args[0].(*Application).mu); see
+    [Locks on asserted values](#locks-on-asserted-values).
 
 This annotation will ensure that the given lock is held for all calls, and all
-analysis of this function will assume that this is the case. The limitation on
-unexported global locks described above applies here also: callers in other
-packages cannot resolve the lock, so the annotation is not enforced for them.
+analysis of this function will assume that this is the case. Callers in other
+packages cannot resolve an unexported global lock, so the annotation is not
+enforced for them; see [Unexported global locks](#unexported-global-locks).
 
 Additional variants of the `+checklocks` annotation are supported for functions:
 
@@ -358,14 +319,64 @@ Additional variants of the `+checklocks` annotation are supported for functions:
     entry, but it will be held on exit. This assertion will be checked locally
     and applied to the caller's lock state.
 *   `+checklocksrelease`: This enforces that the given lock is held on entry,
-    and will be release on exit. This assertion is checked locally and applied
+    and will be released on exit. This assertion is checked locally and applied
     to the caller's lock state.
 *   `+checklocksacquireread`: A read variant of `+checklocksacquire`.
 *   `+checklocksreleaseread`: A read variant of `+checklocksrelease`.
 
 For examples of these cases see the tests.
 
-### Type Alias Annotations
+#### Accessor functions
+
+A function that does nothing but return a package-level variable is treated as
+naming that variable, so a lock reached through the accessor's result is the
+same lock as one named directly:
+
+```go
+var instance = &foo{}
+
+func getInstance() *foo { return instance }
+
+// +checklocksexclude:instance.mu
+func doThing() { ... }
+
+func caller() {
+    f := getInstance()
+    f.mu.Lock()
+    doThing()   // reported: instance.mu is held
+    f.mu.Unlock()
+}
+```
+
+The function must have exactly one return, of exactly one value, and that value
+must be the variable or a load of it. A function that may return either of two
+variables is not treated this way. Statements before the return are not
+examined, so the accessor of a lazily initialised singleton, which runs an
+initialiser and then returns the variable, is included.
+
+### Lock types and aliases
+
+A type that wraps a lock may be declared to be one, with
+`+checklockslocktype` on the type. Its `Lock`, `Unlock`, `RLock`, `RUnlock`,
+`NestedLock`, `NestedUnlock` and `DowngradeLock` methods then become
+primitives: they are intercepted at each call site exactly as the standard
+ones are, and their own bodies are not analyzed, because the body of a
+primitive is the implementation of a lock rather than a critical section.
+
+```go
+// +checklockslocktype
+type Guard struct {
+    mu sync.Mutex
+}
+
+func (g *Guard) Lock()   { g.mu.Lock() }
+func (g *Guard) Unlock() { g.mu.Unlock() }
+```
+
+Whether the type behaves as a `Mutex` or an `RWMutex` is taken from the type
+itself: it has an `RLock` method or it does not.
+
+#### Type alias annotations
 
 Types may declare aliases between locks that are structurally equivalent across
 all instances of the type. These annotations must appear on the type
@@ -375,14 +386,18 @@ declaration, and the names are resolved relative to the type itself.
 // +checklocksalias:inner.mu=mu
 type example struct {
   mu    sync.Mutex
-  inner struct{ mu sync.Mutex }
+  inner struct{ mu *sync.Mutex }
 }
 ```
 
 The alias above means `example.inner.mu` is treated as the same lock as
 `example.mu` anywhere a value of type `example` is used.
 
-#### Anonymous Functions and Closures
+At least one side must be reached through a pointer or an interface. Two value
+locks in one structure are always different locks, so an alias between them is
+rejected.
+
+### Function literals and closures
 
 A function literal may be annotated, with the same annotations a declared
 function takes. A literal handed to something this analysis cannot follow, such
@@ -409,9 +424,12 @@ to the surrounding syntax. It binds when it sits immediately above:
 A comment above a line on which several literals begin binds to none of them,
 rather than to all of them: it does not say which it means. The guard is
 resolved against the literal's own parameters, or a package-level variable,
-exactly as it is for a declared function — **a value the literal obtains from
-inside its own body, such as one recovered from an argument by type assertion,
-cannot be named**, since the annotation is resolved where it is written.
+exactly as it is for a declared function. A value the literal obtains inside its
+own body cannot be named, with one exception: a value recovered from a parameter
+by a type assertion is named by writing the assertion; see
+[Locks on asserted values](#locks-on-asserted-values). A variable the literal
+captures from the enclosing function cannot be named either (`annotation ts.mu
+does not have a match any parameter, return value or global`).
 
 Note that a literal invoked in a scope this analysis can follow is unaffected:
 its caller's real lock state is known, and is more precise than an annotation.
@@ -454,192 +472,94 @@ func foo(ts *testStruct) {
 }
 ```
 
-Since x cannot be annotated, this may require use of the force annotation used
-below. However, if anonymous functions and closures require annotations, there
-may be an opportunity to split them into named functions for improved analysis
-and debuggability, and avoid the need to use force annotations.
+Annotate the literal (above) when the lock is reachable from its parameters or a
+global, or put `+checklocksignore` above it. A literal whose lock is reached
+only through a captured variable cannot be annotated. There, splitting it into a
+named function with a parameter is the better fix, and `+checklocksforce`, which
+is described under [Ignoring and forcing](#ignoring-and-forcing), is the last
+resort.
+
+### Range-over-func bodies
 
 A range-over-func loop body (`for v := range seq`, where `seq` is an iterator
 function) is checked in place, starting from the locks held at the loop, because
-Go calls it only during the loop. After the loop the function continues with the
-locks it held before the loop. An iteration that continues with the loop's locks
-changed is reported. A lock taken or released in the body before a `break` or
-`return`, and defers inside the body, are not followed after the loop. A closure
-passed to any other function keeps the rule above.
+Go calls it only during the loop. After the loop, the function continues with
+the locks it held before the loop.
 
-### Mixed Atomic Access and Lock Enforcement
+Each iteration must end holding exactly those locks:
 
-Some members may allow read-only atomic access, but be protected against writes
-by a mutex. Generally, this imposes the following requirements:
+*   An iteration that ends without one of them reports
+    `range loop body ends an iteration without <lock> held` at the body's
+    closing brace: once per lost lock, however many `continue` paths lose it.
+*   An iteration that ends holding an extra lock reports
+    `return with unexpected locks held` there.
 
-For a read, one of the following must be true:
+A `break` or `return` in the body that leaves a lock taken or released in the
+body also reports `return with unexpected locks held`, at the `break` or
+`return`. That change is not carried past the loop, and defers inside the body
+are not followed after it. Known false negative: a lock released before a
+`break` still counts as held after the loop.
 
-1.  A lock held be held.
-1.  The access is atomic.
+A closure passed to any other function is analyzed holding nothing, as above.
 
-For a write, both of the following must be true:
+### Locks on asserted values
 
-1.  The lock must be held.
-1.  The write must be atomic.
-
-In order to annotate a relevant field, simply apply *both* annotations from
-above. For example:
-
-```go
-type foo struct {
-  mu sync.Mutex
-  // +checklocks:mu
-  // +checkatomic
-  bar int32
-}
-```
-
-This enforces that the preconditions above are upheld.
-
-This also applies to atomic wrapper types (for example, atomic.Int32). In the
-mixed case, lock-free access is limited to read-only atomic operations such as
-Load. Any atomic write operation (for example, Store, Swap, or Add) requires the
-lock to be held.
-
-## Ignoring and Forcing
-
-From time to time, it may be necessary to ignore results produced by the
-analyzer. These can be disabled on a per-field, per-function or per-line basis.
-
-For fields, only lock suggestions may be ignored. See below for details.
-
-For functions, the `+checklocksignore` annotation can be applied. This prevents
-any local analysis from taking place. Note that the other annotations can still
-be applied to the function, which will enforce assertions in caller analysis.
-For example:
+A callback invoked by a library receives its subject as an interface, inside a
+parameter, and recovers it by asserting a type:
 
 ```go
-// +checklocks:ts.mu
-// +checklocksignore
-func foo(ts *testStruct) {
-  ts.guardedField = 1
-}
+register(fsm.Callbacks{
+    // +checklocks:event.Args[0].(*Application).mu
+    "enter_state": func(_ context.Context, event *fsm.Event) {
+        app := event.Args[0].(*Application)
+        app.state = "entered"
+    },
+})
 ```
 
-For individual lines, the `+checklocksforce` annotation can be applied after the
-statement. This does not simply ignore the line, rather it *forces* the
-necessary assertion to become true. For example, if a lock must be held, this
-annotation will mark that lock as held for all subsequent lines. For example:
+The lock is held by whoever asked the library to run the callback, which
+nothing here can see, and the subject is not nameable by any other means: it
+exists only as a local of the body, while an annotation is resolved where it is
+written. Without this the only options are to report every access in the body
+or to silence it, and silencing is what a code base actually does.
 
-```go
-func foo(ts *testStruct) {
-  ts.guardedField = 1 // +checklocksforce: don't care about locking.
-}
-```
+The guard is written exactly as the Go expression that recovers the value. It
+introduces no second syntax, and it contains no spaces, so it cannot collide
+with the separator that lets one comment carry several annotations. The type
+may be written with or without a package qualifier.
 
-In general, both annotations should be highly discouraged. It should be possible
-to avoid their use by factoring functions in such a way that annotations can be
-applied consistently and without the need for ignoring and forcing.
+#### Binding
 
-For `lockorder`, `+lockorderignore` on a function drops its ordering reports and keeps
-its acquisitions from reaching its callers; on a single line it drops that line's
-ordering reports. It does not hide the function's waits from `lockblocking`. A literal
-the function calls or defers in place, or its range-over-func loop body, follows its
-ignore; any other literal (started with `go`, passed to another function, or stored) is
-analysed as a function of its own and is not covered.
+The guard is matched against the assertions the body performs. An assertion
+binds when it asserts the named type and its operand is reached from the named
+parameter by the named path; the lock is then recorded against the asserted
+value for the body.
 
-### More than one annotation on a comment
+*   **Several assertions bind together.** A body that recovers its subject on
+    more than one path is covered throughout: the first is what the lock is
+    recorded against and the others are aliased to it, so the lock is still
+    counted once and the return balance check is unaffected.
+*   **An assertion to another type does not bind.** It is a different subject.
+*   **A different path does not bind**, including a different constant index.
+*   **A guard that matches no assertion records nothing**, silently. The
+    accesses it was meant to cover are then reported in their own right, which
+    says the same thing where the reader needs it.
 
-A comment may carry several annotations, separated by a space:
+#### The comma-ok form, and what it costs
 
-```go
-other.value = <-other.ch // +checklocksignore +lockblockingignore
-```
+`app, ok := event.Args[0].(*Application)` binds as well, and this is the one
+imprecision worth stating: the lock is recorded for the asserted value
+throughout the body, including the branch the assertion failed on, where the
+value is nil. An access there is not reported.
 
-This matters where the analyses meet. One line can be a finding in two of their
-terms, and before a comment could carry two annotations the second one had to
-go on the FUNCTION, which silences the whole body rather than the line. On one
-real code base that widened two suppressions to two entire functions, and a
-wait added to either of them later would have been silenced with them.
+The alternative — recording the lock only where the assertion succeeded —
+needs the guard to be seeded per block rather than at entry, and the block
+walk memoises by block, so a join reached from both branches would take
+whichever state arrived first. The imprecision is confined to a path on which
+any use of the value panics, and the alternative is a false positive on every
+correct comma-ok callback, which is the worse of the two.
 
-The separator is a space before the plus, because an annotation always begins
-with one while a payload may contain spaces of its own: `+lockorder:A < B` and
-a failure message are each one annotation. A payload containing `" +"` would be
-split, which no annotation defined here can produce.
-
-The comment must still BEGIN with an annotation. A comment that mentions one in
-passing is prose, and prose about annotations is common in a code base that
-uses them.
-
-## When checklocks gives up
-
-A function whose lock states multiply past a bound is abandoned, not analyzed
-approximately. checklocks says so once, on the function's line, with one of:
-
-```
-checklocks gave up on this function: more than 40000 block walks
-checklocks gave up on this function: more than 64 lock states reach one block in a loop
-```
-
-The first counts every walk of a block in the function, the bodies of the
-function literals it calls included. The second counts the distinct lock states
-that reach one block inside a loop (or a `goto` cycle): sets of held locks, with
-their modes and assumed tags, aliases, the defers that matter and the values
-stored in some locals. The marker for a lock a loop dropped is not part of the
-count.
-
-When it gives up, checklocks drops every finding in that function and in the
-closures inside it, so a bug there is not reported. `lockorder` and
-`lockblocking` skip it too, and each prints its own row on the function's line:
-
-```
-lockorder skipped this function: checklocks gave up on it (more than 64 lock states reach one block in a loop)
-lockblocking skipped this function: checklocks gave up on it (more than 64 lock states reach one block in a loop)
-```
-
-A literal whose row comes from the function around it reads "checklocks gave up on
-the function around it" instead.
-
-A function literal that gave up gets its own row; the literals inside a function
-that gave up are skipped without one, except that the outermost literal an ignore
-does not cover, inside an ignored function that gave up, gets its own row.
-Callers of the function are still checked against its annotations; nothing the
-walk of its body found reaches them.
-
-To clear it, split the function so each loop holds fewer lock combinations,
-annotate its locks so more are declared on entry than discovered by the walk, or
-mark the function `+checklocksignore`, which says its body is not checked. A
-`+checklocksforce` on the function line silences the message too, and the
-findings are still dropped. Both clear checklocks' row only: `lockorder` and
-`lockblocking` print theirs unless the function, or the function around a literal
-it calls or defers in place or around its range-over-func loop body, carries
-`+lockorderignore` or `+lockblockingignore` respectively.
-
-## Locks lost in a loop
-
-A report ends with the locks held at that point, `(locks: ...)`. When a lock taken
-through a value a loop defines is still held at the loop's back edge, the next
-pass defines the value again, so checklocks can no longer say whether that lock is
-held. A report that fires only in such a state says so inside the same parentheses:
-
-```
-... (locks: no locks held; lost track in an earlier pass of the loop containing line 142: &({*ssa.Call:clauseOne:t0}.mu))
-... (locks: &({param:g}.mu) exclusively; lost track of other locks in an earlier pass of the loop containing line 142)
-```
-
-The first names the lock; the second means several were lost and none is named.
-A path through a value made in a loop prints that value as an SSA name, such as
-`{*ssa.Call:clauseOne:t0}`.
-The line is the loop's `for`, or its first body line for a range over a map, a
-range over an integer, `for {}` and a `goto` cycle. A loop in another file reads
-`other.go:N`, and several loops read `the loops containing lines N, M`. A `goto`
-cycle counts as a loop, and so does the code after the loop: the state travels
-with the path out of it. A lock taken again on a later pass is held, so it is not
-named. A report that also fires in a state with nothing lost prints once, without
-the clause. No report appears or disappears because of the clause. A
-`+checklocksfail=` expectation should not include the closing `)` of the locks
-group, since a clause can be inserted before it.
-
-To clear it, annotate the lock so it is declared rather than discovered, release it
-before the back edge, or restructure the loop so the lock is not taken through a
-value it defines.
-
-## Objects Under Construction
+### Objects under construction
 
 An object nothing else can reach cannot be raced with, so its guards say nothing
 while it is being built. Stating that with an ignore on every line is the largest
@@ -680,7 +600,7 @@ have been published on the way to the `return`.
 every call site. Both the guarded fields of such an object and the lock
 preconditions of what it is passed to are then elided while it stays unpublished.
 
-### What ends it
+#### What ends it
 
 Freshness is positional: it ends where the object is published, and only for the
 code that can run after that point.
@@ -707,7 +627,7 @@ for the rest of that critical section and not beyond it: a callee that inserts
 its argument into a map and returns has published it as far as its caller is
 concerned, and the caller's next unguarded write is reported.
 
-### Limits
+#### Limits
 
 *   A call site the analysis cannot see cannot be checked: an interface dispatch,
     or a caller in a package outside the run. That is the boundary every
@@ -719,121 +639,7 @@ concerned, and the caller's next unguarded write is reported.
 *   A variable captured by a closure is address-taken, and freshness is lost for
     the whole function rather than from the capture onwards.
 
-## Testing
-
-Tests can be built using the `+checklocksfail` annotation. When applied after a
-statement, these will generate a report if the line does *not* fail an
-assertion. The optional value matches a substring of the failure message and
-multiple expected failures can be separated with `|`. For example:
-
-```go
-func foo(ts *testStruct) {
-  ts.guardedField = 1 // +checklocksfail=violation
-}
-```
-
-These annotations are primarily useful for analyzer development and testing.
-
-## Suggestions
-
-Based on locks held during field access, the analyzer may suggest annotations.
-These can be ignored with the `+checklocksignore` annotation on fields.
-
-```go
-type foo struct {
-  mu sync.Mutex
-  bar int32 // +checklocksignore: mu is inferred as requisite.
-}
-```
-
-The annotation will be generated when the lock is held the vast majority of the
-time the field is accessed. Note that it is possible for this frequency to be
-greater than 100%, if the lock is held multiple times. For example:
-
-```go
-func foo(ts1 *testStruct, ts2 *testStruct) {
-  ts1.Lock()
-  ts2.Lock()
-  ts1.guardedField = 1 // 200% locks held.
-  ts1.Unlock()
-  ts2.Unlock()
-}
-```
-
-It should be expected that this annotation is also rare. If the field is not
-protected by the mutex, it suggests that the critical section could be made
-smaller by restructuring the code or the structure instead of applying the
-ignore annotation.
-
-## lockstringer
-
-`String`, `Error`, `MarshalJSON` and `MarshalLogObject` are called by `fmt`,
-`encoding/json` and `zap` at a point the type's author does not choose. The
-caller's lock state is therefore unknowable, which makes both of the obvious
-implementations wrong:
-
-*   reading a lock-guarded field without the lock races with any writer, and
-*   taking the receiver's own lock deadlocks when the value is formatted by
-    code that already holds it, which is exactly what logging under a lock
-    does.
-
-`lockstringer` reports both. The remedy for both is the same, and is what the
-diagnostic suggests: restrict the method to fields fixed at construction, or
-have the caller take a snapshot under the lock and log that.
-
-```go
-type node struct {
-    mu sync.Mutex
-    // +checklocks:mu
-    allocations int
-    id          string
-}
-
-func (n *node) String() string {
-    return fmt.Sprintf("%s: %d", n.id, n.allocations) // reported: guarded read races
-}
-
-func (n *node) GoString() string {
-    n.mu.Lock()                                       // reported: self-deadlock
-    defer n.mu.Unlock()
-    return fmt.Sprintf("%s: %d", n.id, n.allocations)
-}
-```
-
-The second rule also fires when the lock is taken by a method the lazy method
-calls, such as a self-locking accessor, or by a function annotated as acquiring
-a lock.
-
-### Scope
-
-The analysis is deliberately narrow, because a diagnostic here asks for a
-redesign of the method rather than a local fix:
-
-*   Only types that carry their own lock **and** have at least one
-    `+checklocks` guarded field are considered. A type that has not annotated
-    what its lock protects has not said enough for this to be meaningful.
-*   Only guarded fields of the receiver's own type are reported. A guarded
-    field reached through another object is an ordinary violation that
-    `checklocks` already reports.
-*   The two rules do not both fire on one method. A method that takes its own
-    lock is reported for that, and its reads are not additionally reported as
-    racy.
-*   Callee inspection is one level deep and within the package. A lock taken
-    two calls away is not found; that needs the summary facts a lock ordering
-    analysis would introduce.
-
-Note that a `+checklocksignore` does not suppress these diagnostics, and should
-not: silencing `checklocks` on a `String` method is the usual way this hazard
-comes to be, since neither locking nor not locking is correct.
-
-### Annotations
-
-*   `+lockstringerignore`: on a function, drops every diagnostic in its body;
-    on a line, drops the diagnostics reported on that line.
-*   `+lockstringerfail`: states that a line must be reported, for the test
-    corpus, exactly as `+checklocksfail` does for `checklocks`.
-
-## Derived exclusions
+### Derived exclusions
 
 A method that takes its own receiver's lock cannot be called by anyone already
 holding it: the second acquisition deadlocks. That is what
@@ -886,7 +692,7 @@ started with `go` belongs to the new goroutine, and one that is returned or
 stored is run by whoever receives it, at a time this cannot see; in neither
 case is a caller holding the lock deadlocked by it.
 
-### What is not derived
+#### What is not derived
 
 *   A lock the method is declared to hold on entry, with `+checklocks`, is not
     one it acquires, and is left alone.
@@ -896,66 +702,170 @@ case is a caller holding the lock deadlocked by it.
 *   An exclusion already written by hand, which may be broader than the derived
     one.
 
-`-checklocks.synthexcludes=false` turns the derivation off.
+`-checklocks.synthexcludes` (default true) turns the derivation on;
+`-checklocks.synthexcludes=false` turns it off.
 
-## Locks on asserted values
+### Suggestions
 
-A callback invoked by a library receives its subject as an interface, inside a
-parameter, and recovers it by asserting a type:
+Based on locks held during field access, the analyzer may suggest annotations.
+`-checklocks.inferred` (default true) turns the suggestions on. They are based
+on observation ratios and so are sensitive to unrelated nearby changes; a
+project gating CI on the analyzer will generally want
+`-checklocks.inferred=false` plus deliberate annotation.
+
+Suggestions can be ignored with the `+checklocksignore` annotation on fields.
 
 ```go
-register(fsm.Callbacks{
-    // +checklocks:event.Args[0].(*Application).mu
-    "enter_state": func(_ context.Context, event *fsm.Event) {
-        app := event.Args[0].(*Application)
-        app.state = "entered"
-    },
-})
+type foo struct {
+  mu sync.Mutex
+  bar int32 // +checklocksignore: mu is inferred as requisite.
+}
 ```
 
-The lock is held by whoever asked the library to run the callback, which
-nothing here can see, and the subject is not nameable by any other means: it
-exists only as a local of the body, while an annotation is resolved where it is
-written. Without this the only options are to report every access in the body
-or to silence it, and silencing is what a code base actually does.
+A suggestion is made when the field is accessed with that lock held at least 90%
+of the time. It reads `may require checklocks annotation for mu, used with lock
+held 95% of the time`. Each access site counts once per distinct set of held
+locks, and each lock counts once per access, so the share never exceeds 100%.
 
-The guard is written exactly as the Go expression that recovers the value. It
-introduces no second syntax, and it contains no spaces, so it cannot collide
-with the separator that lets one comment carry several annotations. The type
-may be written with or without a package qualifier.
+It should be expected that this annotation is also rare. If the field is not
+protected by the mutex, it suggests that the critical section could be made
+smaller by restructuring the code or the structure instead of applying the
+ignore annotation.
 
-### Binding
+### Reading a report
 
-The guard is matched against the assertions the body performs. An assertion
-binds when it asserts the named type and its operand is reached from the named
-parameter by the named path; the lock is then recorded against the asserted
-value for the body.
+#### Where a report lands
 
-*   **Several assertions bind together.** A body that recovers its subject on
-    more than one path is covered throughout: the first is what the lock is
-    recorded against and the others are aliased to it, so the lock is still
-    counted once and the return balance check is unaffected.
-*   **An assertion to another type does not bind.** It is a different subject.
-*   **A different path does not bind**, including a different constant index.
-*   **A guard that matches no assertion records nothing**, silently. The
-    accesses it was meant to cover are then reported in their own right, which
-    says the same thing where the reader needs it.
+A function's implicit return is reported at its closing brace, so an annotation
+on that line applies to it, and to anything else reported on that line, such as
+the call in `}()`. The `continue` paths of a range-over-func loop body are
+reported at the body's closing brace.
 
-### The comma-ok form, and what it costs
+#### Diagnostics with no source position
 
-`app, ok := event.Args[0].(*Application)` binds as well, and this is the one
-imprecision worth stating: the lock is recorded for the asserted value
-throughout the body, including the branch the assertion failed on, where the
-value is nil. An access there is not reported.
+`-checklocks.wrappers` (default true) reports diagnostics that have no source
+position. These are about the call inside a bound-method wrapper (a method value
+such as `f := t.M`): a lock-op method value other than one a declared function
+only returns, a method value of an annotated non-lock method (escaping or called
+locally), and a lock-op method value whose method has a precondition; and the
+recover block of a `+checklocksreturnsfresh` function with a `defer`.
+An ignore on the enclosing function suppresses the wrapper ones, and
+`-checklocks.wrappers=false` drops them when the output must be clean.
+gVisor excludes them by configuration.
 
-The alternative — recording the lock only where the assertion succeeded —
-needs the guard to be seeded per block rather than at entry, and the block
-walk memoises by block, so a join reached from both branches would take
-whichever state arrived first. The imprecision is confined to a path on which
-any use of the value panics, and the alternative is a false positive on every
-correct comma-ok callback, which is the worse of the two.
+#### Locks lost in a loop
 
-## Hierarchical ordering
+A report ends with the locks held at that point, `(locks: ...)`. When a lock
+taken through a value a loop defines is still held at the loop's back edge, the
+next pass defines the value again, so checklocks can no longer say whether that
+lock is held. A report that fires only in such a state says so inside the same
+parentheses:
+
+```
+... (locks: no locks held; lost track in an earlier pass of the loop containing line 142: &({*ssa.Call:clauseOne:t0}.mu))
+... (locks: &({param:g}.mu) exclusively; lost track of other locks in an earlier pass of the loop containing line 142)
+```
+
+The first names the lock; the second means several were lost and none is named.
+A path through a value made in a loop prints that value as an SSA name, such as
+`{*ssa.Call:clauseOne:t0}`.
+The line is the loop's `for`, or its first body line for a range over a map, a
+range over an integer, `for {}` and a `goto` cycle. A loop in another file reads
+`other.go:N`, and several loops read `the loops containing lines N, M`. A `goto`
+cycle counts as a loop, and so does the code after the loop: the state travels
+with the path out of it. A lock taken again on a later pass is held, so it is
+not named. A report that also fires in a state with nothing lost prints once,
+without the clause. No report appears or disappears because of the clause. A
+`+checklocksfail=` expectation should not include the closing `)` of the locks
+group, since a clause can be inserted before it.
+
+To clear it, annotate the lock so it is declared rather than discovered, release
+it before the back edge, or restructure the loop so the lock is not taken
+through a value it defines.
+
+## lockorder
+
+`lockorder` checks the order in which lock classes are acquired. A class is a
+name given to the locks of a type. The order is a partial order between class
+names, declared once by the package that owns the taxonomy.
+
+```go
+// +lockorder:Queue < Application
+package scheduler
+
+// +lockclass:Queue
+type Queue struct{ mu sync.Mutex }
+
+// +lockclass:Application
+type Application struct{ mu sync.Mutex }
+
+func (a *Application) bad(q *Queue) {
+    a.mu.Lock()
+    defer a.mu.Unlock()
+    q.mu.Lock() // acquiring Queue (via (*Mutex).Lock) while holding Application: the declared order has Queue before Application
+    q.mu.Unlock()
+}
+```
+
+`+lockclass:Name` goes on a type declaration. Every lock reached through a field
+of that type has class `Name`: `x.mu.Lock()`, and the promoted `x.Lock()` of an
+embedded lock. So does a call to the type's own lock method, for a type that
+wraps its lock.
+
+`+lockorder:A < B` goes in a package doc comment, the comment immediately above
+a `package` clause, in any file. It says that `A` is acquired before `B`. Edges
+compose transitively. Two classes that no chain of edges relates are not checked
+against each other. The declarations travel to importing packages, and each
+package checks against its own declarations plus those it imports.
+
+Two locks of one class must not nest (`acquiring X (via f) while holding X: two
+locks of one class must not nest`) unless the class is declared in a package doc
+comment in one of two ways:
+
+*   `+lockhierarchical:Name`: instances legitimately nest, as in a tree; see
+    [Hierarchical ordering](#hierarchical-ordering).
+*   `+lockorderwithheld:Name`: the code base is known to break the rule and it
+    is not enforced yet. This is not an exemption on merit. Write a comment next
+    to it saying what is withheld and why.
+
+An acquisition is found at any depth of your own calls. A callee's summary
+records the classes it may acquire, and the report names the callee:
+`(via injectedTakesApp)`.
+
+A malformed declaration is reported at the comment:
+`invalid lockorder annotation: want "A < B", got ...`,
+`class "A" cannot precede itself`, and
+`invalid lockclass annotation: want a single class name ...`.
+
+### Lock wrappers and forwarders
+
+A forwarder on a type with a lock class must carry `+checklocksacquire:x.mu` or
+`+checklocksrelease:x.mu` (`+checklocksacquireread` and
+`+checklocksreleaseread` for the read side) to count as a lock operation for
+lockorder and lockblocking. A bare `+checklocksignore` hides the lock from them,
+and both analyzers warn once per package: at the forwarder's declaration, or at
+its first call in source order when it is declared in another package. The
+warning reads `(*W).Lock is a lock method of class W with no
++checklocksacquire annotation: lockorder and lockblocking do not see the lock it
+takes`. `+lockorderignore` and `+lockblockingignore` silence that warning on the
+line they are written on. Declaring the type with `+checklockslocktype` is the
+alternative for a lock type with no guarded fields. A `+checklocksignore` on a
+forwarder is read at every call site, so it also suppresses the "already held"
+and "not held" diagnostics for every user of the lock; declaring the type gets
+those back.
+
+### Cycles in the declared order
+
+If the `+lockorder:` declarations a package sees, its own and those of its
+imports, form a cycle, `lockorder` reports it in that package, naming the
+packages that declared it, leaves the declarations on the cycle out of the
+order, and checks everything else. An importer whose own declarations close a
+larger cycle leaves out every declaration on that cycle, including the ones it
+imports. The report has no source position, so an ignore cannot silence it; fix
+the declarations. The message reads
+`lock order declarations contain a cycle through class "A" (declared in p, q)`.
+
+### Hierarchical ordering
 
 A class marked `+lockhierarchical` is exempt from the rule that two locks of one
 class must not nest, because instances of it nest legitimately: a tree walks
@@ -994,7 +904,9 @@ Taking a child while the parent is held is the sanctioned direction and is
 silent, as is the parent-first idiom, where the parent is consulted with no lock
 held and only then is this instance locked.
 
-### Scope
+`-lockorder.hierarchy` (default **false**) turns the check on.
+
+#### Scope
 
 The check is **intraprocedural only**, and off by default. Both follow from what
 it rests on:
@@ -1018,10 +930,19 @@ something an existing user starts seeing without asking. Silence from it is
 weak evidence; a report from it is strong evidence.
 
 The parent edge must be annotated with `+lockhierarchyedge` on the field.
-`-lockorder.hierarchyinfer` will instead take a single field of the type's own
-type as the parent link when nothing is annotated, which is convenient on a code
-base that has not annotated yet, but a self-typed field is not necessarily a
-parent link.
+`-lockorder.hierarchyinfer` (default false) will instead take a single field of
+the type's own type as the parent link when nothing is annotated, which is
+convenient on a code base that has not annotated yet, but a self-typed field is
+not necessarily a parent link. It is used together with `-lockorder.hierarchy`.
+
+### Annotations
+
+*   `+lockclass:Name` on a type.
+*   `+lockorder:A < B`, `+lockhierarchical:Name` and `+lockorderwithheld:Name`
+    in a package doc comment.
+*   `+lockhierarchyedge` on a field (with `-lockorder.hierarchy`).
+*   `+lockorderignore`; see [Ignoring and forcing](#ignoring-and-forcing).
+*   `+lockorderfail` for the corpus.
 
 ## lockblocking
 
@@ -1057,9 +978,12 @@ A list, not an inference:
     helpers and `RoundTrip`,
 *   `os/user` lookups, which go through the name service switch and from there
     to whatever directory it is configured against,
-*   the kubernetes client calls that talk to the API server: the verbs of the
-    generated clients in `k8s.io/client-go/kubernetes` and the REST client
-    underneath them.
+*   the kubernetes client calls that talk to the API server: methods named
+    `Get`, `List`, `Watch`, `Create`, `Update`, `UpdateStatus`, `Delete`,
+    `DeleteCollection`, `Patch`, `Apply`, `ApplyStatus`, `Do`, `DoRaw` or
+    `Stream`, in `k8s.io/client-go/kubernetes`, `rest`, `dynamic`, `discovery`
+    or `metadata` (matched by package prefix and method name, `isK8sRequest`,
+    `lockblocking.go:327`). Accessors such as `CoreV1()` are not waits.
 
 A `select` WITH a default never waits, and the distinction is taken from the
 SSA form rather than guessed at from the syntax. That is what makes the
@@ -1092,7 +1016,7 @@ so including them would report all nesting and say nothing; that nesting is
     limit, and a caller two packages away from the declaration is still
     reported. A wait inferred from a bare channel operation travels only as far
     as this analysis can see the whole picture: within the package, and within
-    the module when the analyser was given packages to work on.
+    the module when the analyzer was given packages to work on.
 *   That distinction is what keeps a dependency's internals out. The standard
     library is full of channel receives no caller can see or avoid — formatting
     a string reaches one a few layers down — and carrying those out of the
@@ -1103,23 +1027,25 @@ so including them would report all nesting and say nothing; that nesting is
     module to compare against: the unit is `command-line-arguments` and belongs
     to nothing. Only the inferred waits are narrowed there, to the package.
 *   A wait reached only through an interface, or through a function-valued
-    field, has no callee to consult. `+blocking` on the implementation is the
-    answer, as it is for `checklocks`.
+    field, has no callee to consult. It is not reported, even when the
+    implementation or the interface method carries `+blocking`. Declare
+    `+blocking` on a concrete function that makes the indirect call, and call
+    that.
 
 ### Annotations
 
 *   `+blocking`: on a function, declares that it waits. Use it for a wait this
-    analysis cannot see: behind an indirect call, or inside a dependency.
+    analysis cannot see: on the concrete function that makes an indirect call,
+    or inside a dependency.
 *   `+lockblockingignore`: on a function, drops every diagnostic in its body,
     and its waits count for no caller at any depth, except a wait declared with
     `+blocking`; on a line, drops the diagnostics on that line. Call sites of a
     function that also has `+blocking` are still reported, and silencing one
-    needs a line-level `+lockblockingignore` there. A literal the function
-    calls or defers in place, or its range-over-func loop body, follows its
-    ignore; any other literal (started with `go`, passed to another function, or
-    stored) is analysed as a function of its own and is not covered.
+    needs a line-level `+lockblockingignore` there. Which literals the function
+    ignore covers is described under
+    [Ignoring and forcing](#ignoring-and-forcing).
 *   `+lockblockingfail`: states that a line must be reported, for the test
-    corpus, exactly as `+checklocksfail` does for `checklocks`.
+    corpus; see [Annotation syntax](#annotation-syntax).
 
 ## Grouped reports
 
@@ -1127,10 +1053,10 @@ One callee that acquires a class out of order is one defect, however many call
 sites reach it. Reported per site, a single mistake in a widely used helper
 fills a page.
 
-`-lockorder.group` and `-lockblocking.group` collapse the sites of one defect
-into a single diagnostic, keyed by what is acquired, through which callee, and
-what was held. The first site carries the message; the rest are attached to it
-as related positions, which `go vet` prints beneath it:
+`-lockorder.group` and `-lockblocking.group` (both default false) collapse the
+sites of one defect into a single diagnostic, keyed by what is acquired, through
+which callee, and what was held. The first site carries the message; the rest
+are attached to it as related positions, which `go vet` prints beneath it:
 
 ```
 queue.go:2554:83: acquiring Application (via injectedTakesApp) while holding Queue: ...
@@ -1171,10 +1097,10 @@ reads as though it were still holding what it had.
 
 `lockgap` reports that window. It is **off by default** — `-lockgap.enable=true`
 turns it on — because a gap is sometimes deliberate, and those are worth
-reviewing rather than failing a build over on the day the analysis arrives. A
-registered analyzer has no off state in the multi analyzer binary, so an
-analysis that ships opt-in carries its own switch, as the hierarchical ordering
-check does.
+reviewing rather than failing a build over on the day the analysis arrives. An
+analyzer in the binary is on unless it is turned off by name, so an analysis
+that ships opt-in carries its own switch, as the
+[hierarchical ordering](#hierarchical-ordering) check does.
 
 Two shapes, both about the same window:
 
@@ -1233,9 +1159,288 @@ of the output.
     line, drops the diagnostics on that line.
 *   `+lockgapfail`: states that a line must be reported, for the test corpus.
 
-Note that `+checklocksignore` does **not** silence this analysis, which is
-deliberate: a gap is usually annotated away for the guard checker precisely
-because the guard checker cannot understand it.
+A `+checklocksignore` does **not** silence this analysis, which is deliberate: a
+gap is usually annotated away for the guard checker precisely because the guard
+checker cannot understand it.
+
+## lockstringer
+
+`String`, `Error`, `MarshalJSON` and `MarshalLogObject` are called by `fmt`,
+`encoding/json` and `zap` at a point the type's author does not choose. The
+caller's lock state is therefore unknowable, which makes both of the obvious
+implementations wrong:
+
+*   reading a lock-guarded field without the lock races with any writer, and
+*   taking the receiver's own lock deadlocks when the value is formatted by
+    code that already holds it, which is exactly what logging under a lock
+    does.
+
+`lockstringer` reports both. The remedy for both is the same, and is what the
+diagnostic suggests: restrict the method to fields fixed at construction, or
+have the caller take a snapshot under the lock and log that.
+
+The methods are matched by name and signature (`String() string`,
+`Error() string`, `MarshalJSON() ([]byte, error)`, `MarshalLogObject(x) error`).
+`-lockstringer.methods` (default empty) takes comma separated additional method
+names to treat as lazily evaluated, for a project specific interface; names
+given there are matched by name only.
+
+```go
+type node struct {
+    mu sync.Mutex
+    // +checklocks:mu
+    allocations int
+    id          string
+}
+
+func (n *node) String() string {
+    return fmt.Sprintf("%s: %d", n.id, n.allocations) // reported: guarded read races
+}
+
+func (n *node) Error() string {
+    n.mu.Lock()                                       // reported: self-deadlock
+    defer n.mu.Unlock()
+    return fmt.Sprintf("%s: %d", n.id, n.allocations)
+}
+```
+
+The second rule also fires when the lock is taken by a method the lazy method
+calls, such as a self-locking accessor, or by a function annotated as acquiring
+a lock.
+
+### Scope
+
+The analysis is deliberately narrow, because a diagnostic here asks for a
+redesign of the method rather than a local fix:
+
+*   Only types that carry their own lock **and** have at least one
+    `+checklocks` guarded field are considered. A type that has not annotated
+    what its lock protects has not said enough for this to be meaningful.
+*   Only guarded fields of the receiver's own type are reported. A guarded
+    field reached through another object is an ordinary violation that
+    `checklocks` already reports.
+*   The two rules do not both fire on one method. A method that takes its own
+    lock is reported for that, and its reads are not additionally reported as
+    racy.
+*   Callee inspection is one level deep and within the package. A lock taken
+    two calls away is not found: `lockstringer` does not consult the call
+    summaries `lockorder` builds.
+
+A `+checklocksignore` does not suppress these diagnostics, and should not:
+silencing `checklocks` on a `String` method is the usual way this hazard comes
+to be, since neither locking nor not locking is correct.
+
+### Annotations
+
+*   `+lockstringerignore`: on a function, drops every diagnostic in its body;
+    on a line, drops the diagnostics reported on that line.
+*   `+lockstringerfail`: states that a line must be reported, for the test
+    corpus; see [Annotation syntax](#annotation-syntax).
+
+## Ignoring and forcing
+
+From time to time, it may be necessary to ignore results produced by the
+analyzer. These can be disabled on a per-field, per-function or per-line basis.
+
+For fields, `+checklocksignore` drops the lock suggestion and the atomic-use
+check for that field; it does not affect `+checklocks` guards. See
+[Suggestions](#suggestions).
+
+For functions, the `+checklocksignore` annotation can be applied. This prevents
+any local analysis from taking place. Note that the other annotations can still
+be applied to the function, which will enforce assertions in caller analysis.
+For example:
+
+```go
+// +checklocks:ts.mu
+// +checklocksignore
+func foo(ts *testStruct) {
+  ts.guardedField = 1
+}
+```
+
+For individual lines, the `+checklocksforce` annotation can be applied after the
+statement. This does not simply ignore the line, rather it *forces* the
+necessary assertion to become true. For example, if a lock must be held, this
+annotation will mark that lock as held for all subsequent lines. For example:
+
+```go
+func foo(ts *testStruct) {
+  ts.guardedField = 1 // +checklocksforce: don't care about locking.
+}
+```
+
+In general, both annotations should be highly discouraged. It should be possible
+to avoid their use by factoring functions in such a way that annotations can be
+applied consistently and without the need for ignoring and forcing.
+
+Each analyzer has its own ignore marker, listed in
+[Annotation syntax](#annotation-syntax), and no other analyzer's marker
+silences it. In particular `+checklocksignore` silences neither `lockstringer`
+nor `lockgap`; see their sections for why.
+
+For `lockorder`, `+lockorderignore` on a function drops its ordering reports and
+keeps its acquisitions from reaching its callers; on a single line it drops that
+line's ordering reports. It does not hide the function's waits from
+`lockblocking`. A literal the function calls or defers in place, or its
+range-over-func loop body, follows its ignore; any other literal (started with
+`go`, passed to another function, or stored) is analyzed as a function of its
+own and is not covered. The same rule for literals holds for
+`+lockblockingignore`.
+
+## Known limits
+
+### When checklocks gives up
+
+A function whose lock states multiply past a bound is abandoned, not analyzed
+approximately. checklocks says so once, on the function's line, with one of:
+
+```
+checklocks gave up on this function: more than 40000 block walks
+checklocks gave up on this function: more than 64 lock states reach one block in a loop
+```
+
+The first counts every walk of a block in the function, the bodies of the
+function literals it calls included. The second counts the distinct lock states
+that reach one block inside a loop (or a `goto` cycle): sets of held locks, with
+their modes and assumed tags, aliases, the defers that matter and the values
+stored in some locals. The marker for a lock a loop dropped is not part of the
+count.
+
+When it gives up, checklocks drops every finding in that function and in the
+closures inside it, so a bug there is not reported. `lockorder` and
+`lockblocking` skip it too, and each prints its own row on the function's line:
+
+```
+lockorder skipped this function: checklocks gave up on it (more than 64 lock states reach one block in a loop)
+lockblocking skipped this function: checklocks gave up on it (more than 64 lock states reach one block in a loop)
+```
+
+A literal whose row comes from the function around it reads "checklocks gave
+up on the function around it" instead.
+
+A function literal that gave up gets its own row; the literals inside a function
+that gave up are skipped without one, except that the outermost literal an
+ignore does not cover, inside an ignored function that gave up, gets its own
+row. Callers of the function are still checked against its annotations; nothing
+the walk of its body found reaches them.
+
+To clear it, split the function so each loop holds fewer lock combinations,
+annotate its locks so more are declared on entry than discovered by the walk, or
+mark the function `+checklocksignore`, which says its body is not checked. A
+`+checklocksforce` on the function line silences the message too, and the
+findings are still dropped. Both clear checklocks' row only: `lockorder` and
+`lockblocking` print theirs unless the function, or the function around a
+literal it calls or defers in place or around its range-over-func loop body,
+carries `+lockorderignore` or `+lockblockingignore` respectively; see
+[Ignoring and forcing](#ignoring-and-forcing).
+
+### Unexported global locks
+
+An unexported global lock is enforceable only within the package that declares
+it. Export data does not carry unexported package-level variables, so the lock
+cannot be resolved elsewhere and the annotation is silently skipped at use sites
+in other packages. This holds for a guard on a field or a variable and for a
+`+checklocks` annotation on a function, which is not enforced for callers in
+other packages. Export the lock if cross-package enforcement is required.
+
+### Limits described with their analyzers
+
+*   Objects under construction: [Limits](#limits).
+*   The hierarchy check: [Scope](#scope).
+*   `lockblocking` through an interface or a function-valued field:
+    [lockblocking Scope](#scope-1).
+*   Range-over-func bodies: the known false negative in
+    [Range-over-func bodies](#range-over-func-bodies).
+*   Comma-ok assertions:
+    [The comma-ok form, and what it costs](#the-comma-ok-form-and-what-it-costs).
+
+## Reference
+
+### Flags
+
+Each analyzer's own flags are namespaced under its name:
+
+| Flag | Default | What it does | Section |
+| --- | --- | --- | --- |
+| `-checklocks.inferred` | true | suggest annotations for fields observed to be accessed under a lock most of the time | [Suggestions](#suggestions) |
+| `-checklocks.atomic` | true | report atomic operations on fields not annotated `+checkatomic` | [Atomic access](#atomic-access) |
+| `-checklocks.wrappers` | true | report diagnostics that have no source position | [Diagnostics with no source position](#diagnostics-with-no-source-position) |
+| `-checklocks.synthexcludes` | true | derive the caller exclusion of a method that takes its own receiver's lock | [Derived exclusions](#derived-exclusions) |
+| `-lockstringer.methods` | empty | comma separated additional method names to treat as lazily evaluated | [lockstringer](#lockstringer) |
+| `-lockorder.hierarchy` | **false** | also check the direction of nesting within a hierarchical class | [Hierarchical ordering](#hierarchical-ordering) |
+| `-lockorder.hierarchyinfer` | false | with `-lockorder.hierarchy`, treat a field of the type's own type as the parent edge when none is annotated | [Hierarchical ordering](#hierarchical-ordering) |
+| `-lockorder.group` | false | report the call sites of one ordering defect as one diagnostic, with the other sites as related positions | [Grouped reports](#grouped-reports) |
+| `-lockblocking.group` | false | the same for `lockblocking` | [Grouped reports](#grouped-reports) |
+| `-lockgap.enable` | **false** | turn `lockgap` on; it is registered but reports nothing without this flag | [lockgap](#lockgap) |
+
+> **Flag names changed when the second analyzer was added.** The binary runs
+> several analyzers now, so `go vet` requires each flag to name its analyzer:
+> `-inferred=false` is now `-checklocks.inferred=false`, and likewise for
+> `-atomic` and `-wrappers`. The old spellings are rejected outright rather than
+> ignored, so a stale command line fails loudly rather than silently analyzing
+> with different settings.
+
+### Annotation index
+
+| Annotation | Goes on | What it does | Section |
+| --- | --- | --- | --- |
+| `+checklocks:` | field, package-level variable, function, type | the lock that guards a field or must be held by a function; on a type, guards every field | [Guarded fields and globals](#guarded-fields-and-globals), [Function annotations](#function-annotations), [Guarding a whole structure](#guarding-a-whole-structure) |
+| `+checklocksread:` | function | at least a read lock must be held; rejected on fields | [Function annotations](#function-annotations) |
+| `+checklocksacquire:`, `+checklocksacquireread:` | function | the lock is not held on entry and is held on exit | [Function annotations](#function-annotations) |
+| `+checklocksrelease:`, `+checklocksreleaseread:` | function | the lock is held on entry and released on exit | [Function annotations](#function-annotations) |
+| `+checklocksexclude:`, `+checklocksexcludewrite:` | function | the lock must not be held (exclusively) on entry | [Function annotations](#function-annotations) |
+| `+checklocksignore` | field, function, line | drop the findings; see the section for what it covers | [Ignoring and forcing](#ignoring-and-forcing) |
+| `+checklocksforce` | line, function line | force the assertion to become true | [Ignoring and forcing](#ignoring-and-forcing) |
+| `+checklocksfail` | line | the line must be reported (test corpus) | [Annotation syntax](#annotation-syntax) |
+| `+checklocksalias:` | type | two locks of a type are the same lock | [Type alias annotations](#type-alias-annotations) |
+| `+checklockslocktype` | type | the type is a lock | [Lock types and aliases](#lock-types-and-aliases) |
+| `+checkatomic` | field | accesses must be atomic | [Atomic access](#atomic-access) |
+| `+checklocksguardedby:` | type | the structure's guard, stated as a rule | [Guarding a whole structure](#guarding-a-whole-structure) |
+| `+checklocksunguarded` | field | exempt from the structure's guard | [Guarding a whole structure](#guarding-a-whole-structure) |
+| `+checklocksreturnsfresh` | function | the result is unpublished | [Objects under construction](#objects-under-construction) |
+| `+checklocksfresh:` | function | a parameter must arrive unpublished | [Objects under construction](#objects-under-construction) |
+| `+lockclass:` | type | the lock class of the type's locks | [lockorder](#lockorder) |
+| `+lockorder:` | package doc comment | `A < B`: `A` is acquired before `B` | [lockorder](#lockorder) |
+| `+lockhierarchical:` | package doc comment | instances of the class nest | [Hierarchical ordering](#hierarchical-ordering) |
+| `+lockorderwithheld:` | package doc comment | the same-class rule is known to be broken and not enforced yet | [lockorder](#lockorder) |
+| `+lockhierarchyedge` | field | the parent link of a hierarchical class | [Hierarchical ordering](#hierarchical-ordering) |
+| `+lockorderignore`, `+lockorderfail` | function or line | ignore, expected failure | [Ignoring and forcing](#ignoring-and-forcing) |
+| `+blocking` | function | the function waits | [lockblocking](#lockblocking) |
+| `+lockblockingignore`, `+lockblockingfail` | function or line | ignore, expected failure | [lockblocking](#lockblocking) |
+| `+lockstringerignore`, `+lockstringerfail` | function or line | ignore, expected failure | [lockstringer](#lockstringer) |
+| `+lockgapignore`, `+lockgapfail` | function or line | ignore, expected failure | [lockgap](#lockgap) |
+
+### Messages
+
+The messages this document quotes, by analyzer:
+
+| Analyzer | Message | Section |
+| --- | --- | --- |
+| `checklocks` | `checklocks gave up on this function: more than 40000 block walks` | [When checklocks gives up](#when-checklocks-gives-up) |
+| `checklocks` | `checklocks gave up on this function: more than 64 lock states reach one block in a loop` | [When checklocks gives up](#when-checklocks-gives-up) |
+| `checklocks` | `... (locks: ...; lost track in an earlier pass of the loop containing line N: <lock>)` | [Locks lost in a loop](#locks-lost-in-a-loop) |
+| `checklocks` | `... (locks: ...; lost track of other locks in an earlier pass of the loop containing line N)` | [Locks lost in a loop](#locks-lost-in-a-loop) |
+| any | `missing expected failure` | [Development](#development) |
+| `checklocks` | `range loop body ends an iteration without <lock> held` | [Range-over-func bodies](#range-over-func-bodies) |
+| `checklocks` | `return with unexpected locks held` | [Range-over-func bodies](#range-over-func-bodies) |
+| `checklocks` | `annotation ts.mu does not have a match any parameter, return value or global` | [Function literals and closures](#function-literals-and-closures) |
+| `checklocks` | `may require checklocks annotation for mu, used with lock held 95% of the time` | [Suggestions](#suggestions) |
+| `lockorder` | `lockorder skipped this function: checklocks gave up on it (...)`; for a literal, `checklocks gave up on the function around it` | [When checklocks gives up](#when-checklocks-gives-up) |
+| `lockorder` | `acquiring X (via f) while holding Y: the declared order has X before Y` | [lockorder](#lockorder) |
+| `lockorder` | `acquiring X (via f) while holding X: two locks of one class must not nest` | [lockorder](#lockorder) |
+| `lockorder` | `(*W).Lock is a lock method of class W with no +checklocksacquire annotation: lockorder and lockblocking do not see the lock it takes` | [Lock wrappers and forwarders](#lock-wrappers-and-forwarders) |
+| `lockorder` | `lock order declarations contain a cycle through class "A" (declared in p, q)` | [Cycles in the declared order](#cycles-in-the-declared-order) |
+| `lockorder` | `invalid lockorder annotation: want "A < B", got ...` | [lockorder](#lockorder) |
+| `lockorder` | `class "A" cannot precede itself` | [lockorder](#lockorder) |
+| `lockorder` | `invalid lockclass annotation: want a single class name ...` | [lockorder](#lockorder) |
+| `lockorder` | `acquiring Application (via injectedTakesApp) while holding Queue: ...`, with `and reached from here` on the related positions | [Grouped reports](#grouped-reports) |
+| `lockorder` | `a hierarchical class must be locked parent first` | [Hierarchical ordering](#hierarchical-ordering) |
+| `lockblocking` | `lockblocking skipped this function: checklocks gave up on it (...)`; for a literal, `checklocks gave up on the function around it` | [When checklocks gives up](#when-checklocks-gives-up) |
+| `lockgap` | `the mu lock is released here and taken again at L:C: what was read under the read lock may have changed ... stale` | [lockgap](#lockgap) |
+| `lockgap` | `the X lock is released here and taken again at L:C: whatever the first critical section established has to be established again ...` | [lockgap](#lockgap) |
+| `lockgap` | `(*T).f releases a lock its caller holds and takes it again at L:C: the caller's critical section is split ...` | [lockgap](#lockgap) |
+| `lockgap` | `F releases a lock its caller holds and does not take it back: the caller's critical section ends here ...` | [lockgap](#lockgap) |
 
 ## Development
 
@@ -1244,19 +1449,65 @@ go build ./...
 go test ./...
 ```
 
-`go test` builds the vettool and runs each analyzer over its own corpus:
-`test/` for `checklocks`, `test/lockstringer/` for `lockstringer`,
-`test/lockorder/` and `test/lockhier/` for `lockorder`, and
-`test/lockblocking/` for `lockblocking`.
-The corpora are self-checking: a case that must be reported carries
-`+checklocksfail` or the analyzer's own equivalent, and the analyzer reports a
-missing expected failure when an annotated line produces none. Any output at
-all fails the test, so both unexpected diagnostics and expectations that
-stopped holding are caught.
+`go test` builds the vettool and runs the analyzers over the corpus under
+`test/`. Each case in `analyzer_test.go` names an analyzer, its packages and its
+mode flags. `TestAnalyzer` runs a case with the other analyzers off.
+`TestAnalyzerAllEnabled` runs it with every analyzer on, `lockgap` included, so
+a line one analyzer reports in another's corpus must carry that analyzer's
+marker too. `TestAnalyzerStandalone` repeats selected cases through the binary
+run directly, where each analyzer keeps its own fact store.
 
-Each analyzer is run over its corpus with the others disabled. Most cases are
-violations in more than one analyzer's terms, and an expectation can only be
-stated once per line.
+The corpora are self-checking. A line that must be reported carries
+`+<analyzer>fail[=substring[|substring...]]`, and several markers may share one
+comment. A marked line that produces nothing reports `missing expected failure`.
+Any output at all fails the test.
+
+### Testing
+
+Tests can be built using the `+checklocksfail` annotation. When applied after a
+statement, these will generate a report if the line does *not* fail an
+assertion. The optional value matches a substring of the failure message and
+multiple expected failures can be separated with `|`. For example:
+
+```go
+func foo(ts *testStruct) {
+  ts.guardedField = 1 // +checklocksfail=violation
+}
+```
+
+These annotations are primarily useful for analyzer development and testing.
+
+## Provenance
+
+Derived from [google/gvisor](https://github.com/google/gvisor) `tools/checklocks`
+at commit
+[`1919d96`](https://github.com/google/gvisor/commit/1919d9633a18b204f8ab29dbae3c3b90bc93f07d),
+Apache License 2.0. Original copyright headers are retained; see `NOTICE`.
+
+The base import is a single commit, and each fix is a separate commit on top, so
+`git log` shows exactly what diverges from upstream. The fixes are:
+
+| Fix | Upstream |
+| --- | --- |
+| Panic on cross-package use of unexported global guards | [google/gvisor#14078](https://github.com/google/gvisor/pull/14078), filed |
+| Pointer-typed global guards resolved through the pointer | [tigerquoll/gvisor#3](https://github.com/tigerquoll/gvisor/pull/3), pending |
+| Guard annotations on package-level variable declarations | [tigerquoll/gvisor#4](https://github.com/tigerquoll/gvisor/pull/4), pending |
+
+Beyond what standing alone requires (the package moved to the repository root,
+import paths rewritten, bazel `BUILD` files dropped), `checklocks` has been
+extended here. None of the following is derived from gVisor: accessor functions
+resolving to the variable they return; lock types (`+checklockslocktype`);
+structure guards (`+checklocks` on a type, `+checklocksguardedby`,
+`+checklocksunguarded`); objects under construction (`+checklocksreturnsfresh`,
+`+checklocksfresh`); guards on type-asserted values; annotated function
+literals; derived exclusions; range-over-func bodies; several annotations on one
+comment; and the "gave up" and "lost track" diagnostics. `git log 94332c5..`
+lists each change.
+
+Added here rather than derived from gVisor: the `lockstringer`, `lockorder`,
+`lockblocking` and `lockgap` analyzers, the `go test` corpus driver, and the
+multi-analyzer binary. The self-check machinery was generalised so that each
+analyzer has its own `+<analyzer>fail` marker.
 
 ## License
 
