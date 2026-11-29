@@ -322,3 +322,62 @@ func genMakeThenWrite(h *genHelper[int]) {
 	q := h.make()
 	q.managed = true
 }
+
+// --- a lock precondition is elided only for the object's own locks ----------------------------
+
+// shared is an object a constructor can be handed and keep.
+type shared struct {
+	mu sync.Mutex
+}
+
+type holder struct {
+	a *shared
+}
+
+// +checklocksreturnsfresh
+func newHolder(a *shared) *holder { return &holder{a: a} }
+
+// +checklocksreturnsfresh
+func newHolderOwn() *holder { return &holder{a: &shared{}} }
+
+// +checklocks:x.a.mu
+func useShared(x *holder) {}
+
+// +checklocks:x.a.mu
+func (x *holder) useShared() {}
+
+// +checklocks:q.lock
+func touchLock(q *Queue) {}
+
+var sinkLock *classLock
+
+func storedSharedLock(s *shared) {
+	x := newHolder(s)
+	useShared(x) // +checklocksfail=must hold x.a.mu
+}
+
+func storedSharedLockMethod(s *shared) {
+	x := newHolder(s)
+	x.useShared() // +checklocksfail=must hold x.a.mu
+}
+
+// +checklocksfresh:x
+func storedSharedLockFreshParam(x *holder) {
+	useShared(x) // +checklocksfail=must hold x.a.mu
+}
+
+func ownLockPublished(name string) {
+	q := newQueue(name)
+	sinkLock = &q.lock
+	touchLock(q) // +checklocksfail=must hold q.lock
+}
+
+func ownedPointerLock() {
+	x := newHolderOwn()
+	useShared(x) // +checklocksfail=must hold x.a.mu
+}
+
+func ownLockElided(name string) {
+	q := newQueue(name)
+	touchLock(q)
+}

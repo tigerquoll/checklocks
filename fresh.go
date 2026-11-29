@@ -642,8 +642,9 @@ func fieldIndexOf(accessObj types.Object, from ssa.Value) int {
 	return allFields
 }
 
-// freshArgument reports whether a call's lock precondition is rooted at an argument that is
-// an object nothing else can reach yet.
+// freshArgument reports whether a call's lock precondition is held directly in the fields of
+// an argument nothing else can reach yet. A lock reached through a pointer is not the
+// object's own.
 func (pc *passContext) freshArgument(wc *walkContext, site callSite, fg functionGuardInfo) bool {
 	pg, ok := fg.Resolver.(*parameterGuard)
 	if !ok {
@@ -657,7 +658,17 @@ func (pc *passContext) freshArgument(wc *walkContext, site callSite, fg function
 	if pg.Index >= len(args) {
 		return false
 	}
-	return wc.fresh.isFreshAt(args[pg.Index], site.instr, allFields)
+	field := allFields
+	for i, e := range pg.FieldList {
+		direct, ok := e.(*fieldStruct)
+		if !ok {
+			return false
+		}
+		if i == 0 {
+			field = direct.Field
+		}
+	}
+	return wc.fresh.isFreshAt(args[pg.Index], site.instr, field)
 }
 
 // checkFreshArgs checks, at a call site, that what is passed to a parameter declared to

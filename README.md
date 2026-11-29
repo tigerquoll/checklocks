@@ -597,6 +597,8 @@ have been published on the way to the `return`.
 `+checklocksfresh:p` says a parameter must arrive unpublished, and is verified at
 every call site. Both the guarded fields of such an object and the lock
 preconditions of what it is passed to are then elided while it stays unpublished.
+A lock precondition is elided only for a lock held directly in the fresh
+object's own fields, not for one reached through a pointer or interface field.
 
 #### What ends it
 

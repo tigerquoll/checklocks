@@ -827,10 +827,10 @@ func (pc *passContext) checkFunctionCall(site callSite, wc *walkContext, fn *typ
 			// See above; the requirement cannot be checked here.
 			continue
 		}
-		// A lock precondition on an object under construction says nothing: nothing
-		// else can reach it to contend for the lock. This is the same silence the
-		// guarded fields of that object get, and the census showed it is nearly half
-		// of what the suppressions were for.
+		// A lock precondition on a lock held in an object under construction says
+		// nothing: nothing else can reach it to contend for the lock. This is the same
+		// silence the guarded fields of that object get, and the census showed it is
+		// nearly half of what the suppressions were for.
 		if pc.freshArgument(wc, site, g.fg) {
 			continue
 		}
