@@ -598,7 +598,8 @@ have been published on the way to the `return`.
 every call site. Both the guarded fields of such an object and the lock
 preconditions of what it is passed to are then elided while it stays unpublished.
 A lock precondition is elided only for a lock held directly in the fresh
-object's own fields, not for one reached through a pointer or interface field.
+object's own fields, not for one reached through a pointer or interface field,
+even when the constructor allocated what that field points to.
 
 #### What ends it
 

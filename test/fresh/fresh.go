@@ -381,3 +381,156 @@ func ownLockElided(name string) {
 	q := newQueue(name)
 	touchLock(q)
 }
+
+// --- an escape and a fresh root name the same field -------------------------------------------
+
+var (
+	sinkInt  *int
+	sinkMu   *sync.Mutex
+	sinkC2In *c2In
+)
+
+type c1In struct{ a, x int }
+
+type c1Out struct {
+	n  int
+	mu sync.Mutex
+	in c1In
+}
+
+// +checklocksreturnsfresh
+func newC1() *c1Out { return &c1Out{} }
+
+// +checklocks:o.mu
+func needC1(o *c1Out) {}
+
+// The escape is of in.x, whose index equals mu's; only in is published.
+func innerEscapeOtherField() {
+	o := newC1()
+	sinkInt = &o.in.x
+	needC1(o)
+}
+
+type c2In struct{ mu sync.Mutex }
+
+type c2Out struct {
+	n, m int
+	in   c2In
+}
+
+// +checklocksreturnsfresh
+func newC2() *c2Out { return &c2Out{} }
+
+// +checklocks:o.in.mu
+func needC2(o *c2Out) {}
+
+func nestedLockPublished() {
+	o := newC2()
+	sinkMu = &o.in.mu
+	needC2(o) // +checklocksfail=must hold o.in.mu
+}
+
+type c3Emb struct{ mu sync.Mutex }
+
+type c3Out struct {
+	n, m int
+	c3Emb
+}
+
+// +checklocksreturnsfresh
+func newC3() *c3Out { return &c3Out{} }
+
+// +checklocks:e.mu
+func needC3(e *c3Out) {}
+
+func embeddedLockPublished() {
+	e := newC3()
+	sinkMu = &e.mu
+	needC3(e) // +checklocksfail=must hold e.mu
+}
+
+type c4In struct{ p *shared }
+
+type c4Out struct{ in c4In }
+
+// +checklocksreturnsfresh
+func newC4(p *shared) *c4Out { return &c4Out{in: c4In{p: p}} }
+
+// +checklocks:x.in.p.mu
+func needC4(x *c4Out) {}
+
+func pointerBehindValueField(s *shared) {
+	x := newC4(s)
+	needC4(x) // +checklocksfail=must hold x.in.p.mu
+}
+
+func nestedValueFieldPublished() {
+	o := newC2()
+	sinkC2In = &o.in
+	needC2(o) // +checklocksfail=must hold o.in.mu
+}
+
+func nestedValueFieldElided() {
+	o := newC2()
+	needC2(o)
+}
+
+type nInner struct {
+	mu sync.Mutex
+	a  int
+	// +checklocks:mu
+	g int
+}
+
+type nOuter struct {
+	in     nInner
+	k1, k2 int
+}
+
+// +checklocksreturnsfresh
+func newN() *nOuter { return &nOuter{} }
+
+func innerGuardedPublished() {
+	x := newN()
+	sinkInt = &x.in.g
+	x.in.g = 1 // +checklocksfail=invalid field access
+}
+
+type tLeaf struct {
+	y  int
+	mu sync.Mutex
+	// +checklocks:mu
+	z int
+}
+
+type tMid struct {
+	n int
+	b tLeaf
+}
+
+type tOuter struct{ a tMid }
+
+// +checklocksreturnsfresh
+func newT() *tOuter { return &tOuter{} }
+
+func twoLevelsPublished() {
+	x := newT()
+	sinkInt = &x.a.b.z
+	x.a.b.z = 1 // +checklocksfail=invalid field access
+}
+
+func storeNG(p *nOuter) { sinkInt = &p.in.g } // +checklocksfail=invalid field access
+
+func helperPublishesInnerGuarded() {
+	x := newN()
+	storeNG(x)
+	x.in.g = 1 // +checklocksfail=invalid field access
+}
+
+func storeMu(p *nOuter) { sinkMu = &p.in.mu }
+
+func helperPublishesInnerLock() {
+	x := newN()
+	storeMu(x)
+	x.in.g = 1
+}

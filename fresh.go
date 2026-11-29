@@ -123,8 +123,13 @@ type escapePoint struct {
 	// inst is where it happens.
 	inst ssa.Instruction
 
-	// field is the field made reachable, or allFields when the whole object is.
+	// field is the field made reachable, or allFields when the whole object is. For a
+	// chain of fields it is the outermost, the one directly in the root.
 	field int
+
+	// guarded is set when a field on the path to the escape is lock guarded or cannot
+	// be resolved.
+	guarded bool
 }
 
 // allFields means the escape publishes the object itself rather than a pointer into it.
@@ -193,7 +198,7 @@ func (fs *freshState) canReach(from, to ssa.Instruction) bool {
 }
 
 // freshRootOf unwraps a value to the root it is derived from, and the field that was
-// traversed to get there, if any.
+// traversed to get there, if any. Of a chain of fields that is the outermost.
 //
 // A load is deliberately not unwrapped. Reading a pointer out of a local variable produces
 // the object it points AT, which has nothing to do with where the pointer was kept, and
@@ -203,14 +208,10 @@ func freshRootOf(v ssa.Value) (ssa.Value, int) {
 	for {
 		switch x := v.(type) {
 		case *ssa.FieldAddr:
-			if field == allFields {
-				field = x.Field
-			}
+			field = x.Field
 			v = x.X
 		case *ssa.Field:
-			if field == allFields {
-				field = x.Field
-			}
+			field = x.Field
 			v = x.X
 		case *ssa.ChangeType:
 			v = x.X
@@ -268,7 +269,7 @@ func (pc *passContext) computeFresh(fn *ssa.Function, outer *freshState) *freshS
 	}
 
 	for root := range fs.roots {
-		fs.escapes[root] = pc.escapesOf(root, allFields, false /* forExport */, outer, make(map[ssa.Value]bool))
+		fs.escapes[root] = pc.escapesOf(root, allFields, false, false /* forExport */, outer, make(map[ssa.Value]bool))
 	}
 	return fs
 }
@@ -297,7 +298,7 @@ func (pc *passContext) returnsFresh(common *ssa.CallCommon) bool {
 // itself needs: whether the value is reachable by another goroutine once this function
 // returns. The two differ for a publication into a container the function holds the lock
 // of, which is safe for the rest of that critical section and not afterwards.
-func (pc *passContext) escapesOf(v ssa.Value, field int, forExport bool, outer *freshState, seen map[ssa.Value]bool) []escapePoint {
+func (pc *passContext) escapesOf(v ssa.Value, field int, guarded bool, forExport bool, outer *freshState, seen map[ssa.Value]bool) []escapePoint {
 	if seen[v] {
 		return nil
 	}
@@ -308,20 +309,32 @@ func (pc *passContext) escapesOf(v ssa.Value, field int, forExport bool, outer *
 	}
 	var out []escapePoint
 	escape := func(inst ssa.Instruction) {
-		out = append(out, escapePoint{inst: inst, field: field})
+		out = append(out, escapePoint{inst: inst, field: field, guarded: guarded})
 	}
 	for _, ref := range *refs {
 		switch x := ref.(type) {
 		case *ssa.FieldAddr:
 			// A pointer into the object. Where it goes publishes that field, not
 			// the object: there is no way back from a field to its container.
-			out = append(out, pc.escapesOf(x, x.Field, forExport, outer, seen)...)
+			f := field
+			if f == allFields {
+				f = x.Field
+			}
+			g := guarded
+			if fieldObj, ok := findField(x.X.Type(), x.Field); !ok {
+				g = true
+			} else {
+				var lgf lockGuardFacts
+				pc.importLockGuardFacts(fieldObj, &lgf)
+				g = g || len(lgf.GuardedBy) > 0
+			}
+			out = append(out, pc.escapesOf(x, f, g, forExport, outer, seen)...)
 		case *ssa.IndexAddr:
-			out = append(out, pc.escapesOf(x, field, forExport, outer, seen)...)
+			out = append(out, pc.escapesOf(x, field, guarded, forExport, outer, seen)...)
 		case *ssa.ChangeType:
-			out = append(out, pc.escapesOf(x, field, forExport, outer, seen)...)
+			out = append(out, pc.escapesOf(x, field, guarded, forExport, outer, seen)...)
 		case *ssa.Convert:
-			out = append(out, pc.escapesOf(x, field, forExport, outer, seen)...)
+			out = append(out, pc.escapesOf(x, field, guarded, forExport, outer, seen)...)
 		case *ssa.UnOp:
 			if x.Op == token.MUL && x.X == v {
 				// A load through the pointer produces the value of a field,
@@ -529,8 +542,8 @@ func (pc *passContext) computePublishes(fn *ssa.Function) bool {
 		if !isPointerLike(param.Type()) {
 			continue
 		}
-		for _, e := range pc.escapesOf(param, allFields, true /* forExport */, nil, make(map[ssa.Value]bool)) {
-			if !pc.publishesObject(param, e) {
+		for _, e := range pc.escapesOf(param, allFields, false, true /* forExport */, nil, make(map[ssa.Value]bool)) {
+			if !pc.publishesObject(e) {
 				continue
 			}
 			ff.Publishes = append(ff.Publishes, i)
@@ -551,17 +564,8 @@ func (pc *passContext) computePublishes(fn *ssa.Function) bool {
 // the rest of it. It does say something about that field, which is why a guarded field
 // counts: a goroutine holding the address of one can race with a write to it. The lock
 // itself is not a guarded field, which is what lets a constructor take its own lock.
-func (pc *passContext) publishesObject(root ssa.Value, e escapePoint) bool {
-	if e.field == allFields {
-		return true
-	}
-	fieldObj, ok := findField(root.Type(), e.field)
-	if !ok {
-		return true
-	}
-	var lgf lockGuardFacts
-	pc.importLockGuardFacts(fieldObj, &lgf)
-	return len(lgf.GuardedBy) > 0
+func (pc *passContext) publishesObject(e escapePoint) bool {
+	return e.field == allFields || e.guarded
 }
 
 // seedPublishes records that a function's body is available to be analyzed, which is what
