@@ -83,7 +83,11 @@ func (sv *solver) transfer(item workItem) {
 		}
 		wc.exits = append(wc.exits, rls)
 	}
-	for _, succ := range succOrder(wc.fn, block) {
+	succs := succOrder(wc.fn, block)
+	if pinned := pc.pinnedSucc(wc, block, ls); pinned != nil {
+		succs = []*ssa.BasicBlock{pinned}
+	}
+	for _, succ := range succs {
 		if wc.gaveUp || pc.overBudget {
 			return
 		}

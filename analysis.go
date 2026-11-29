@@ -945,10 +945,15 @@ func (pc *passContext) checkClosure(site callSite, wc *walkContext, fn *ssa.Make
 func (pc *passContext) walkLiteral(site callSite, outer *walkContext, fn *ssa.Function, lff *lockFunctionFacts, ls *lockState, bind func(*lockState)) {
 	if pc.emit == emitReplay {
 		if exit := pc.current.foldOf(site.instr); exit != nil {
+			once, flag, known := pc.onceFlag(fn, ls)
 			ls.foldExit(exit)
+			if once != nil && known && !flag {
+				ls.store(once.alloc, once.set)
+			}
 		}
 		return
 	}
+	once, flag, known := pc.onceFlag(fn, ls)
 	walk := func(inherit bool) *walkContext {
 		fnls := ls.fork()
 		bind(fnls)
@@ -999,6 +1004,9 @@ func (pc *passContext) walkLiteral(site callSite, outer *walkContext, fn *ssa.Fu
 	if exit != nil {
 		ls.foldExit(exit)
 		pc.current.setFold(site.instr, exit)
+		if once != nil && known && !flag {
+			ls.store(once.alloc, once.set)
+		}
 	}
 }
 

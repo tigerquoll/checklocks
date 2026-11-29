@@ -114,6 +114,9 @@ type passContext struct {
 	// slotInfos memoises relevantSlots per function.
 	slotInfos map[*ssa.Function]*slotInfo
 
+	// onces memoises onceOf per literal.
+	onces map[*ssa.Function]*onceClosure
+
 	// walks counts the block walks of the top-level function being checked, and overBudget
 	// is set when they pass maxFunctionWalks. Both are cleared when a top-level check starts.
 	walks      int

@@ -472,6 +472,14 @@ func foo(ts *testStruct) {
 This pattern often applies to defer usage, which allows deferred functions to be
 fully analyzed with the lock state at time of execution.
 
+A closure that releases a lock behind a flag it sets (`if !unlocked { mu.Unlock();
+unlocked = true }`) is followed by that flag when it is only called or deferred,
+the flag is a local stored `false` once, and every path that does not return at
+once sets it to `true`. At each call or deferred run the closure releases when the
+flag is known `false` and changes nothing when it is known `true`. A flag of
+unknown value, or any other shape, is handled as any closure with two outcomes,
+which is not folded into the caller.
+
 However, if a closure is passed to another function, the anonymous function
 backing that closure will be analyzed assuming no available lock state. For
 example, the following will report violations:

@@ -51,6 +51,15 @@ func (pc *passContext) relevantSlots(fn *ssa.Function) *slotInfo {
 			si.slots[addr] = true
 		}
 	}
+	for _, b := range fn.Blocks {
+		for _, inst := range b.Instrs {
+			if mc, ok := inst.(*ssa.MakeClosure); ok {
+				if o := pc.onceOf(mc.Fn.(*ssa.Function)); o != nil && o.mc == mc {
+					si.slots[o.alloc] = true
+				}
+			}
+		}
+	}
 	return si
 }
 
