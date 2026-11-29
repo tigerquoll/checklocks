@@ -1,9 +1,61 @@
+checklocks
+Copyright 2026 The checklocks Authors.
+
 This product contains code derived from gVisor (https://github.com/google/gvisor),
-tools/checklocks, Copyright Google LLC, licensed under the Apache License 2.0.
-
+tools/checklocks, Copyright The gVisor Authors, licensed under the Apache License 2.0.
 The code was taken from google/gvisor at commit
-1919d9633a18b204f8ab29dbae3c3b90bc93f07d and is distributed here under the same
-license. Original copyright headers are retained on all derived files.
+1919d9633a18b204f8ab29dbae3c3b90bc93f07d and has since been modified.
 
-Modifications made in this repository are recorded in the git history and
-summarised in README.md.
+Files containing gVisor-derived code keep the gVisor copyright line; files that were
+modified also carry a "Modifications copyright 2026 The checklocks Authors." line.
+Those files are:
+
+  analysis.go
+  annotations.go
+  blockguards.go
+  checklocks.go
+  closure.go
+  cmd/checklocks/main.go
+  deferjoin.go
+  expectations.go
+  facts.go
+  fresh.go
+  identity.go
+  importfacts.go
+  lockblocking.go
+  lockgap.go
+  lockop.go
+  lockorder_hierarchy.go
+  lockorder.go
+  lockpath.go
+  lockstringer.go
+  parity.go
+  slots.go
+  solve.go
+  state.go
+  test/aliases.go
+  test/alignment.go
+  test/anon.go
+  test/atomics.go
+  test/basics.go
+  test/branches.go
+  test/closures.go
+  test/crosspkg/crosspkg.go
+  test/defer.go
+  test/generics.go
+  test/globals.go
+  test/incompat.go
+  test/inferred.go
+  test/lockblocking/records.go
+  test/locker.go
+  test/lockorder/pins.go
+  test/lockorder/records.go
+  test/methods.go
+  test/parameters.go
+  test/return.go
+  test/rwmutex.go
+  test/test.go
+  typeassert.go
+
+All other files are Copyright The checklocks Authors (see AUTHORS) and are licensed
+under the Apache License 2.0.

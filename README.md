@@ -1480,7 +1480,7 @@ These annotations are primarily useful for analyzer development and testing.
 Derived from [google/gvisor](https://github.com/google/gvisor) `tools/checklocks`
 at commit
 [`1919d96`](https://github.com/google/gvisor/commit/1919d9633a18b204f8ab29dbae3c3b90bc93f07d),
-Apache License 2.0. Original copyright headers are retained; see `NOTICE`.
+Apache License 2.0. Files containing gVisor-derived code keep the gVisor copyright line, with a modification line where changed; see `NOTICE`.
 
 The base import is a single commit, and each fix is a separate commit on top, so
 `git log` shows exactly what diverges from upstream. The fixes are:

@@ -1,4 +1,4 @@
-// Copyright 2026 The gVisor Authors.
+// Copyright 2026 The checklocks Authors.
 //
 // Licensed under the Apache License, Version 2.0 (the "License");
 // you may not use this file except in compliance with the License.
@@ -353,7 +353,7 @@ func TestAnalyzerStandalone(t *testing.T) {
 				wantCode = 3
 				var kept []string
 				for _, line := range strings.Split(s, "\n") {
-					if !strings.Contains(line, "test/globals.go:255:11") {
+					if !strings.Contains(line, "test/globals.go:256:11") {
 						kept = append(kept, line)
 					}
 				}
