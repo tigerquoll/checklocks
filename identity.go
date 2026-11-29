@@ -1,5 +1,4 @@
-// Copyright 2020 The gVisor Authors.
-// Modifications copyright 2026 The checklocks Authors.
+// Copyright 2026 The checklocks Authors.
 //
 // Licensed under the Apache License, Version 2.0 (the "License");
 // you may not use this file except in compliance with the License.
@@ -17,7 +16,6 @@ package checklocks
 
 import (
 	"fmt"
-	"go/token"
 	"go/types"
 	"maps"
 	"slices"
@@ -263,31 +261,6 @@ func (pc *passContext) deferRelevant(d *ssa.Defer) (relevant bool) {
 	for _, arg := range args {
 		if pc.hasAliasFacts(arg) {
 			return true
-		}
-	}
-	return false
-}
-
-// hasAliasFacts reports whether the chain applyTypeAliases walks from v meets a type with aliases.
-func (pc *passContext) hasAliasFacts(v ssa.Value) bool {
-	for v != nil {
-		var ltf lockTypeFacts
-		pc.importLockTypeFacts(v.Type(), &ltf)
-		if len(ltf.Aliases) != 0 {
-			return true
-		}
-		switch x := v.(type) {
-		case *ssa.Field:
-			v = x.X
-		case *ssa.FieldAddr:
-			v = x.X
-		case *ssa.UnOp:
-			if x.Op != token.MUL {
-				return false
-			}
-			v = x.X
-		default:
-			return false
 		}
 	}
 	return false

@@ -1,5 +1,4 @@
-// Copyright 2020 The gVisor Authors.
-// Modifications copyright 2026 The checklocks Authors.
+// Copyright 2026 The checklocks Authors.
 //
 // Licensed under the Apache License, Version 2.0 (the "License");
 // you may not use this file except in compliance with the License.
@@ -16,7 +15,6 @@
 package checklocks
 
 import (
-	"fmt"
 	"go/types"
 	"slices"
 	"strconv"
@@ -89,18 +87,6 @@ func valuePackage(v ssa.Value) string {
 	return ""
 }
 
-func (r lockRoot) render() string {
-	switch r.kind {
-	case pathRootParam:
-		return fmt.Sprintf("{param:%s}", r.name)
-	case pathRootGlobal:
-		return fmt.Sprintf("{global:%s}", r.name)
-	case pathRootFreeVar:
-		return fmt.Sprintf("{freevar:%s}", r.name)
-	}
-	return r.name
-}
-
 type stepKind int
 
 const (
@@ -123,47 +109,6 @@ type lockStep struct {
 
 	// index is the path of the index of an index, index address or lookup step.
 	index lockPath
-}
-
-func (s lockStep) key(index pathKey) string {
-	switch s.kind {
-	case stepDeref:
-		return "D"
-	case stepField:
-		return "F" + keyPart(strconv.Itoa(s.n)) + keyPart(s.field.Name())
-	case stepFieldAddr:
-		return "A" + keyPart(strconv.Itoa(s.n)) + keyPart(s.field.Name())
-	case stepIndex:
-		return "I" + keyPart(string(index))
-	case stepIndexAddr:
-		return "X" + keyPart(string(index))
-	case stepLookup:
-		return "L" + keyPart(string(index))
-	case stepConstIndex:
-		return "C" + keyPart(strconv.Itoa(s.n))
-	}
-	panic(fmt.Sprintf("unknown lock path step kind %d", s.kind))
-}
-
-// render returns the step applied to base, with index the rendering of the step's index.
-func (s lockStep) render(base, index string) string {
-	switch s.kind {
-	case stepDeref:
-		return fmt.Sprintf("*(%s)", base)
-	case stepField:
-		return fmt.Sprintf("%s.%s", base, s.field.Name())
-	case stepFieldAddr:
-		return fmt.Sprintf("&(%s.%s)", base, s.field.Name())
-	case stepIndex:
-		return fmt.Sprintf("%s[%s]", base, index)
-	case stepIndexAddr:
-		return fmt.Sprintf("&(%s[%s])", base, index)
-	case stepLookup:
-		return fmt.Sprintf("%s[%s]", base, index)
-	case stepConstIndex:
-		return fmt.Sprintf("%s[%d]", base, s.n)
-	}
-	panic(fmt.Sprintf("unknown lock path step kind %d", s.kind))
 }
 
 // pathKey identifies a lock path: equal keys mean the same root and the same steps. It is

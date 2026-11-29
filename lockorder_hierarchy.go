@@ -1,5 +1,4 @@
-// Copyright 2020 The gVisor Authors.
-// Modifications copyright 2026 The checklocks Authors.
+// Copyright 2026 The checklocks Authors.
 //
 // Licensed under the Apache License, Version 2.0 (the "License");
 // you may not use this file except in compliance with the License.
@@ -71,38 +70,6 @@ type hierarchyEdgeFact struct {
 
 // AFact implements analysis.Fact.AFact.
 func (*hierarchyEdgeFact) AFact() {}
-
-// loadHierarchyEdges records the parent edge declared on the struct types of this package.
-func (pc *lockOrderContext) loadHierarchyEdges() {
-	if !enableHierarchy {
-		return
-	}
-	for _, f := range pc.pass.Files {
-		for _, decl := range f.Decls {
-			d, ok := decl.(*ast.GenDecl)
-			if !ok || d.Tok != token.TYPE {
-				continue
-			}
-			for _, spec := range d.Specs {
-				ts, ok := spec.(*ast.TypeSpec)
-				if !ok {
-					continue
-				}
-				st, ok := ts.Type.(*ast.StructType)
-				if !ok {
-					continue
-				}
-				obj, ok := pc.pass.TypesInfo.Defs[ts.Name].(*types.TypeName)
-				if !ok {
-					continue
-				}
-				if name := edgeFieldName(st, obj); name != "" {
-					pc.pass.ExportObjectFact(obj, &hierarchyEdgeFact{Field: name})
-				}
-			}
-		}
-	}
-}
 
 // edgeFieldName returns the name of the parent field of a struct type.
 //

@@ -1,5 +1,4 @@
-// Copyright 2020 The gVisor Authors.
-// Modifications copyright 2026 The checklocks Authors.
+// Copyright 2026 The checklocks Authors.
 //
 // Licensed under the Apache License, Version 2.0 (the "License");
 // you may not use this file except in compliance with the License.
@@ -91,27 +90,6 @@ var LockGapAnalyzer = &analysis.Analyzer{
 type lockGapContext struct {
 	*expectations
 	pass *analysis.Pass
-}
-
-// runLockGap is the entrypoint for the lockgap analyzer.
-func runLockGap(pass *analysis.Pass) (any, error) {
-	pass = withOwnerFacts(pass, Analyzer)
-	if !enableLockGap {
-		return nil, nil
-	}
-	pc := &lockGapContext{
-		expectations: newExpectations(pass, lockGapAnnotations, true /* reportInvalidPos */),
-		pass:         pass,
-	}
-	pc.extractLineFailures()
-
-	state := pass.ResultOf[buildssa.Analyzer].(*buildssa.SSA)
-	for _, fn := range state.SrcFuncs {
-		pc.checkFunction(fn)
-	}
-
-	pc.checkFailures()
-	return nil, nil
 }
 
 // lockKey identifies the lock a call operates on.

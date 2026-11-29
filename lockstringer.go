@@ -1,5 +1,4 @@
-// Copyright 2026 The gVisor Authors.
-// Modifications copyright 2026 The checklocks Authors.
+// Copyright 2026 The checklocks Authors.
 //
 // Licensed under the Apache License, Version 2.0 (the "License");
 // you may not use this file except in compliance with the License.
@@ -109,35 +108,6 @@ func isLazyMethod(fn *ssa.Function) bool {
 		}
 	}
 	return false
-}
-
-// runLockStringer is the entrypoint for the lockstringer analyzer.
-func runLockStringer(pass *analysis.Pass) (any, error) {
-	pass = withOwnerFacts(pass, Analyzer)
-	// N.B. passContext is reused for its fact importers. The parts that
-	// belong to the checklocks analysis are simply unused here.
-	pc := &passContext{
-		expectations: newExpectations(pass, lockStringerAnnotations, true /* reportInvalidPos */),
-		pass:         pass,
-	}
-	pc.extractLineFailures()
-
-	ignored := ignoredFunctions(pass)
-	state := pass.ResultOf[buildssa.Analyzer].(*buildssa.SSA)
-	for _, fn := range state.SrcFuncs {
-		if !isLazyMethod(fn) {
-			continue
-		}
-		if obj := fn.Object(); obj != nil {
-			if _, ok := ignored[obj]; ok {
-				continue
-			}
-		}
-		pc.checkLazyMethod(fn)
-	}
-
-	pc.checkFailures()
-	return nil, nil
 }
 
 // ignoredFunctions collects the functions carrying a function level ignore.
@@ -275,41 +245,6 @@ func (pc *passContext) hasGuardedField(structType *types.Struct) bool {
 		}
 	}
 	return false
-}
-
-// guardedFieldAccess returns the guarded field an instruction accesses, if the
-// field belongs to structType.
-//
-// Only the receiver's own type is considered. A guarded field reached through
-// some other object is a plain violation, which the checklocks analysis
-// already reports, and the advice here would not apply to it.
-func guardedFieldAccess(pc *passContext, inst ssa.Instruction, structType *types.Struct) (types.Object, token.Pos, bool) {
-	var (
-		x     ssa.Value
-		index int
-	)
-	switch i := inst.(type) {
-	case *ssa.Field:
-		x, index = i.X, i.Field
-	case *ssa.FieldAddr:
-		x, index = i.X, i.Field
-	default:
-		return nil, token.NoPos, false
-	}
-	owner, ok := resolveStruct(x.Type())
-	if !ok || owner != structType {
-		return nil, token.NoPos, false
-	}
-	obj, ok := findField(x.Type(), index)
-	if !ok {
-		return nil, token.NoPos, false
-	}
-	var lgf lockGuardFacts
-	pc.importLockGuardFacts(obj, &lgf)
-	if len(lgf.GuardedBy) == 0 {
-		return nil, token.NoPos, false
-	}
-	return obj, inst.(interface{ Pos() token.Pos }).Pos(), true
 }
 
 // acquiresOwnLock reports whether fn acquires one of the receiver type's own

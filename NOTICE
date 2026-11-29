@@ -12,26 +12,25 @@ Those files are:
 
   analysis.go
   annotations.go
-  blockguards.go
+  blockguards_gvisor.go
   checklocks.go
-  closure.go
+  closure_gvisor.go
   cmd/checklocks/main.go
-  deferjoin.go
+  deferjoin_gvisor.go
   expectations.go
   facts.go
-  fresh.go
-  identity.go
+  fresh_gvisor.go
+  identity_gvisor.go
   importfacts.go
-  lockblocking.go
-  lockgap.go
-  lockop.go
-  lockorder_hierarchy.go
-  lockorder.go
-  lockpath.go
-  lockstringer.go
-  parity.go
-  slots.go
-  solve.go
+  lockblocking_gvisor.go
+  lockgap_gvisor.go
+  lockop_gvisor.go
+  lockorder_gvisor.go
+  lockorder_hierarchy_gvisor.go
+  lockpath_gvisor.go
+  lockstringer_gvisor.go
+  slots_gvisor.go
+  solve_gvisor.go
   state.go
   test/aliases.go
   test/alignment.go
@@ -55,7 +54,7 @@ Those files are:
   test/return.go
   test/rwmutex.go
   test/test.go
-  typeassert.go
+  typeassert_gvisor.go
 
 All other files are Copyright The checklocks Authors (see AUTHORS) and are licensed
 under the Apache License 2.0.
