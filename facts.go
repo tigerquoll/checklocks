@@ -167,7 +167,6 @@ func (rv *resolvedValue) valid() bool {
 // path is then extended by the fieldList.
 func (rv *resolvedValue) valueAndObject(ls *lockState) (lockPath, types.Object) {
 	path, obj := rv.build(ls)
-	parityCheck(rv, ls, path, obj)
 	return path, obj
 }
 
