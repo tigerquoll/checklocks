@@ -682,6 +682,9 @@ freshness.
     the whole function rather than from the capture onwards.
 *   A store into a lock-guarded field keeps the object fresh after the lock is
     released, for the rest of the function.
+*   A `+checklocksreturnsfresh` method that returns its `+checklocksfresh` receiver
+    gives the caller a second root: after `u := t.with()`, publishing `t` does not
+    end `u`'s freshness.
 
 ### Derived exclusions
 

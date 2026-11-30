@@ -200,8 +200,8 @@ func (fs *freshState) escapeReaches(root ssa.Value, e escapePoint, at ssa.Instru
 	return fs.canReachSameObject(def, e.inst, at)
 }
 
-// canReachSameObject is canReach along a path that does not run def again, which would make
-// a different object. A root with no defining instruction, a parameter, has no such path.
+// canReachSameObject is canReach restricted to paths that do not run def again, since that
+// makes a different object. A root without a defining instruction, such as a parameter, keeps canReach.
 func (fs *freshState) canReachSameObject(def, from, to ssa.Instruction) bool {
 	if !fs.canReach(from, to) {
 		return false
@@ -362,7 +362,7 @@ func (pc *passContext) returnsFresh(common *ssa.CallCommon) bool {
 // forExport asks the question a CALLER needs answered rather than the one the function
 // itself needs: whether the value is reachable by another goroutine once this function
 // returns. The two differ for a publication into a container the function holds the lock
-// of, which is safe for the rest of that critical section and not afterwards.
+// of, which is safe for the rest of the function.
 func (pc *passContext) escapesOf(v ssa.Value, field int, guarded bool, forExport bool, unpublished *freshState, seen map[ssa.Value]bool) []escapePoint {
 	if seen[v] {
 		return nil
@@ -443,8 +443,8 @@ func (pc *passContext) escapesOf(v ssa.Value, field int, guarded bool, forExport
 		case *ssa.Defer:
 			escape(x)
 		case *ssa.Return:
-			// The caller can hand the value on, so a function returning its parameter
-			// publishes it. No instruction of this function runs after a return.
+			// The caller can hand the value on, so a function returning its parameter publishes it,
+			// and a goroutine started before the return can race with whoever receives it.
 			for _, r := range x.Results {
 				if r == v {
 					escape(x)
@@ -501,8 +501,8 @@ func (pc *passContext) containsGuarded(t types.Type) bool {
 	return walk(t)
 }
 
-// protectedPublication reports whether a value put into dst stays unreachable for the rest
-// of the critical section it is put there in.
+// protectedPublication reports whether a value put into dst stays unreachable while the lock
+// is held; nothing ends it at the release.
 //
 // The container's field has to be lock guarded. The lock is then held here, because the
 // write to that field is itself checked and would be reported on this very line if it were

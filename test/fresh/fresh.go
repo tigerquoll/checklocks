@@ -950,3 +950,39 @@ func innerDefer(n int) {
 		defer bump(c) // +checklocksfail=must hold c.mu
 	}
 }
+
+func samePassPub(n int) {
+	for i := 0; i < n; i++ {
+		t := newGT()
+		globalGT = t
+		t.v = 1 // +checklocksfail=invalid field access
+	}
+}
+
+func samePassGo(n int) {
+	for i := 0; i < n; i++ {
+		t := newGT()
+		go setV(t) // +checklocksfail=requires an unpublished object
+		globalGT = t
+	}
+}
+
+func prevPassOther(n int, p *gT) {
+	for i := 0; i < n; i++ {
+		globalGT = p
+		t := newGT()
+		t.v = 1
+		p = t
+	}
+}
+
+func breakBeforePub(n int, c bool) {
+	for i := 0; i < n; i++ {
+		t := newGT()
+		if c {
+			break
+		}
+		t.v = 1
+		globalGT = t
+	}
+}
