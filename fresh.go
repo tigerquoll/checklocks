@@ -18,6 +18,7 @@ import (
 	"go/ast"
 	"go/token"
 	"go/types"
+	"maps"
 
 	"golang.org/x/tools/go/ssa"
 )
@@ -181,10 +182,18 @@ func (fs *freshState) isFreshAt(v ssa.Value, at ssa.Instruction, field int) bool
 }
 
 // escapeReaches reports whether an escape can have happened by the time at runs. A deferred
-// call runs at the return, so every other escape in the function precedes it.
+// call runs at the return, so every other escape in the function precedes it. A goroutine
+// runs concurrently, so an escape either side of its go statement can precede it.
 func (fs *freshState) escapeReaches(e escapePoint, at ssa.Instruction) bool {
-	if d, ok := at.(*ssa.Defer); ok && e.inst != d {
-		return true
+	switch a := at.(type) {
+	case *ssa.Defer:
+		if e.inst != a {
+			return true
+		}
+	case *ssa.Go:
+		if e.inst != a {
+			return fs.canReach(e.inst, a) || fs.canReach(a, e.inst)
+		}
 	}
 	return fs.canReach(e.inst, at)
 }
@@ -277,8 +286,13 @@ func (pc *passContext) computeFresh(fn *ssa.Function, outer *freshState) *freshS
 		}
 	}
 
+	view := fs
+	if outer != nil {
+		view = &freshState{roots: maps.Clone(outer.roots)}
+		maps.Copy(view.roots, fs.roots)
+	}
 	for root := range fs.roots {
-		fs.escapes[root] = pc.escapesOf(root, allFields, false, false /* forExport */, outer, make(map[ssa.Value]bool))
+		fs.escapes[root] = pc.escapesOf(root, allFields, false, false /* forExport */, view, make(map[ssa.Value]bool))
 	}
 	return fs
 }
@@ -307,7 +321,7 @@ func (pc *passContext) returnsFresh(common *ssa.CallCommon) bool {
 // itself needs: whether the value is reachable by another goroutine once this function
 // returns. The two differ for a publication into a container the function holds the lock
 // of, which is safe for the rest of that critical section and not afterwards.
-func (pc *passContext) escapesOf(v ssa.Value, field int, guarded bool, forExport bool, outer *freshState, seen map[ssa.Value]bool) []escapePoint {
+func (pc *passContext) escapesOf(v ssa.Value, field int, guarded bool, forExport bool, unpublished *freshState, seen map[ssa.Value]bool) []escapePoint {
 	if seen[v] {
 		return nil
 	}
@@ -343,13 +357,13 @@ func (pc *passContext) escapesOf(v ssa.Value, field int, guarded bool, forExport
 				pc.importLockGuardFacts(fieldObj, &lgf)
 				g = g || len(lgf.GuardedBy) > 0
 			}
-			out = append(out, pc.escapesOf(x, f, g, forExport, outer, seen)...)
+			out = append(out, pc.escapesOf(x, f, g, forExport, unpublished, seen)...)
 		case *ssa.IndexAddr:
-			out = append(out, pc.escapesOf(x, field, guarded, forExport, outer, seen)...)
+			out = append(out, pc.escapesOf(x, field, guarded, forExport, unpublished, seen)...)
 		case *ssa.ChangeType:
-			out = append(out, pc.escapesOf(x, field, guarded, forExport, outer, seen)...)
+			out = append(out, pc.escapesOf(x, field, guarded, forExport, unpublished, seen)...)
 		case *ssa.Convert:
-			out = append(out, pc.escapesOf(x, field, guarded, forExport, outer, seen)...)
+			out = append(out, pc.escapesOf(x, field, guarded, forExport, unpublished, seen)...)
 		case *ssa.UnOp:
 			if x.Op == token.MUL && x.X == v {
 				// A load through the pointer produces the value of a field,
@@ -362,7 +376,7 @@ func (pc *passContext) escapesOf(v ssa.Value, field int, guarded bool, forExport
 				// A store INTO the object, which does not publish it.
 				continue
 			}
-			if !forExport && pc.protectedPublication(x, x.Addr, outer) {
+			if !forExport && pc.protectedPublication(x, x.Addr, unpublished) {
 				continue
 			}
 			escape(x)
@@ -370,7 +384,7 @@ func (pc *passContext) escapesOf(v ssa.Value, field int, guarded bool, forExport
 			if x.Value != v {
 				continue
 			}
-			if !forExport && pc.protectedPublication(x, x.Map, outer) {
+			if !forExport && pc.protectedPublication(x, x.Map, unpublished) {
 				continue
 			}
 			escape(x)
@@ -387,9 +401,14 @@ func (pc *passContext) escapesOf(v ssa.Value, field int, guarded bool, forExport
 		case *ssa.Defer:
 			escape(x)
 		case *ssa.Return:
-			// Returning is not a publication: nothing in this function runs
-			// afterwards, and only the annotation tells the caller anything.
-			continue
+			// The caller can hand the value on, so a function returning its parameter
+			// publishes it. No instruction of this function runs after a return.
+			for _, r := range x.Results {
+				if r == v {
+					escape(x)
+					break
+				}
+			}
 		case ssa.CallInstruction:
 			if pc.callPublishes(x, v) {
 				escape(x)
@@ -446,20 +465,17 @@ func (pc *passContext) containsGuarded(t types.Type) bool {
 // The container's field has to be lock guarded. The lock is then held here, because the
 // write to that field is itself checked and would be reported on this very line if it were
 // not, so nothing can traverse the container to reach what was put in it.
-func (pc *passContext) protectedPublication(inst ssa.Instruction, dst ssa.Value, outer *freshState) bool {
+func (pc *passContext) protectedPublication(inst ssa.Instruction, dst ssa.Value, unpublished *freshState) bool {
 	fa, ok := dstFieldAddr(dst)
 	if !ok {
 		return false
 	}
-	// The container must be an object this function did not allocate. A container that
-	// is itself unpublished has no lock held on it, and its own publication would have
-	// to end the freshness of everything inside it, which is a reachability question
-	// this analysis does not answer.
-	if outer != nil {
-		root, _ := freshRootOf(fa.X)
-		if outer.roots[root] {
-			return false
-		}
+	// An unpublished container has no lock held on it, and its own publication would have
+	// to end the freshness of everything inside it, which is a reachability question this
+	// analysis does not answer.
+	root, _ := freshRootOf(fa.X)
+	if unpublished.roots[root] {
+		return false
 	}
 	fieldObj, ok := findField(fa.X.Type(), fa.Field)
 	if !ok {
@@ -684,6 +700,10 @@ func (pc *passContext) checkFreshReturns(fn *ssa.Function) {
 		return
 	}
 	fs := pc.computeFresh(fn, nil)
+	// A parent's lock does not protect what is reachable through it after the return.
+	for root := range fs.roots {
+		fs.escapes[root] = pc.escapesOf(root, allFields, false, true /* forExport */, nil, make(map[ssa.Value]bool))
+	}
 	for _, b := range fn.Blocks {
 		ret, ok := b.Instrs[len(b.Instrs)-1].(*ssa.Return)
 		if !ok {

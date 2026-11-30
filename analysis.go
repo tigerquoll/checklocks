@@ -595,6 +595,7 @@ func (pc *passContext) checkGoCall(site callSite, wc *walkContext, ls *lockState
 	var subject, requirer string
 	if tf, ok := fn.Object().(*types.Func); ok {
 		pc.importLockFunctionFacts(tf, &lff)
+		pc.checkFreshArgs(wc, site.instr, forced || lff.Ignore || wc.lff.Ignore)
 		if lff.Ignore {
 			return
 		}

@@ -640,7 +640,10 @@ code that can run after that point.
 | captured by a closure or a `go` statement | published |
 | passed to a parameter the callee publishes | published |
 | passed to a function nothing is known about | published |
-| stored into a **lock-guarded** field of an object this function did not build | **not** published for the rest of that critical section |
+| stored into a **lock-guarded** field of an object that is not itself unpublished | **not** published for the rest of that critical section |
+| stored into a lock-guarded field of an object this function built, or of a `+checklocksfresh` parameter | published |
+| a parameter returned by a function (`func id(t *T) *T { return t }`), then passed to it | published |
+| `go f(x)` where `f` declares `x` `+checklocksfresh` | reported if `x` is published before or after the `go` statement |
 | `&obj.field` taken and passed on | publishes that field, not the object |
 | `&obj.inner` of a nested struct or array value holding a guarded field outside a lock, passed on | publishes that field here; the object, to callers and at the sites in the next row |
 | a guarded field already published, at the return of a `+checklocksreturnsfresh` function, a `+checklocksfresh` argument or an elided lock precondition | published |
@@ -658,6 +661,10 @@ container** is safe exactly as long as the lock is held, which is why it holds
 for the rest of that critical section and not beyond it: a callee that inserts
 its argument into a map and returns has published it as far as its caller is
 concerned, and the caller's next unguarded write is reported.
+
+A method that returns its receiver publishes it. A caller keeps freshness by
+annotating the method `+checklocksreturnsfresh` and `+checklocksfresh` and
+continuing with the result (`t = t.with()`).
 
 #### Limits
 

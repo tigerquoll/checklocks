@@ -794,3 +794,115 @@ func lockTakenThenTake() {
 	_ = fmt.Sprintf("%p", &q.lock)
 	takeGQ(q)
 }
+
+// --- a fresh object handed to a parent, a returned parameter or a goroutine is published -----
+
+type gMC struct {
+	mu   sync.Mutex
+	kids map[int]*gT // +checklocks:mu
+}
+
+func pub() {
+	c := newGC()
+	t := newGT()
+	c.mu.Lock()
+	c.one = t
+	c.mu.Unlock()
+	globalGC = c
+	t.v = 1 // +checklocksfail=invalid field access
+}
+
+// +checklocksfresh:c
+func fillFresh(c *gC) {
+	t := newGT()
+	c.mu.Lock()
+	c.one = t
+	c.mu.Unlock()
+	t.v = 1 // +checklocksfail=invalid field access
+}
+
+// +checklocksreturnsfresh
+func newRegChild(c *gC) *gT {
+	t := &gT{}
+	c.mu.Lock()
+	c.one = t
+	c.mu.Unlock()
+	return t // +checklocksfail=returns an object that is not fresh
+}
+
+// +checklocksreturnsfresh
+func newRegChildMap(c *gMC) *gT {
+	t := &gT{}
+	c.mu.Lock()
+	c.kids[1] = t
+	c.mu.Unlock()
+	return t // +checklocksfail=returns an object that is not fresh
+}
+
+func addUnderLock(c *gC) {
+	t := newGT()
+	c.mu.Lock()
+	c.one = t
+	t.v = 1
+	c.mu.Unlock()
+}
+
+func id(t *gT) *gT { return t }
+
+func idPub() {
+	t := newGT()
+	globalGT = id(t)
+	t.v = 1 // +checklocksfail=invalid field access
+}
+
+func goAfterPub() {
+	t := newGT()
+	globalGT = t
+	go setV(t) // +checklocksfail=requires an unpublished object
+}
+
+func goThenPub() {
+	t := newGT()
+	go setV(t) // +checklocksfail=requires an unpublished object
+	globalGT = t
+}
+
+func goThenReturn() *gT {
+	t := newGT()
+	go setV(t) // +checklocksfail=requires an unpublished object
+	return t
+}
+
+func goLoop(n int) {
+	for i := 0; i < n; i++ {
+		t := newGT()
+		go setV(t) // +checklocksfail=requires an unpublished object
+	}
+}
+
+func goFresh() {
+	t := newGT()
+	go setV(t)
+}
+
+func goBranch(b bool) {
+	t := newGT()
+	if b {
+		globalGT = t
+		return
+	}
+	go setV(t)
+}
+
+func goForced() {
+	t := newGT()
+	globalGT = t
+	go setV(t) // +checklocksforce
+}
+
+// +checklocksignore
+func goIgnored() {
+	t := newGT()
+	globalGT = t
+	go setV(t)
+}
