@@ -22,6 +22,7 @@ package fresh
 import (
 	"fmt"
 	"sync"
+	"unsafe"
 )
 
 // classLock is a lock that carries something of its own, so that a constructor has a reason
@@ -1166,4 +1167,130 @@ func regE() {
 	c.one = t
 	c.mu.Unlock()
 	t.v = 1 // +checklocksfail=invalid field access
+}
+
+// --- a constructor's results stay one object at every field ---
+
+var (
+	globalUPtr unsafe.Pointer
+	globalUInt uintptr
+)
+
+type gOM struct {
+	in gIn
+	k  int
+}
+
+// +checklocksreturnsfresh
+func newOM() (*gOM, *gIn) {
+	o := &gOM{}
+	return o, &o.in
+}
+
+func omPub() {
+	o, in := newOM()
+	sinkGIn = &o.in
+	in.g = 1 // +checklocksfail=invalid field access
+}
+
+func omPubRev() {
+	o, in := newOM()
+	sinkInt = &in.g
+	o.in.g = 1 // +checklocksfail=invalid field access
+}
+
+// +checklocksreturnsfresh
+func newMO() (*gIn, *gOM) {
+	o := &gOM{}
+	return &o.in, o
+}
+
+func omSwap() {
+	in, o := newMO()
+	sinkGIn = &o.in
+	in.g = 1 // +checklocksfail=invalid field access
+}
+
+// +checklocksfresh:p
+func takesFreshIn(p *gIn) {}
+
+func inContract() {
+	o, in := newOM()
+	sinkInt = &in.g
+	takesFreshIn(&o.in) // +checklocksfail=requires an unpublished object
+}
+
+// +checklocksreturnsfresh
+func newTwoOM() (*gT, *gOM) { return &gT{}, &gOM{} }
+
+func twoOM() {
+	t, o := newTwoOM()
+	sinkGIn = &o.in
+	t.v = 1 // +checklocksfail=invalid field access
+}
+
+func eMuOK() {
+	t, _ := newE()
+	sinkMuAny = &t.mu
+	t.v = 1
+}
+
+// +checklocksreturnsfresh
+func newTU() (*gT, unsafe.Pointer) {
+	t := &gT{}
+	return t, unsafe.Pointer(t) // +checklocksfail=returns its fresh object through a result that is not checked
+}
+
+// +checklocksreturnsfresh
+func newTUint() (*gT, uintptr) {
+	t := &gT{}
+	return t, uintptr(unsafe.Pointer(t)) // +checklocksfail=returns its fresh object through a result that is not checked
+}
+
+// +checklocksreturnsfresh
+func newTU64() (*gT, uint64) {
+	t := &gT{}
+	return t, uint64(uintptr(unsafe.Pointer(t))) // +checklocksfail=returns its fresh object through a result that is not checked
+}
+
+func tuPub() {
+	t, u := newTU()
+	globalUPtr = u
+	t.v = 1
+}
+
+func tuUint() {
+	t, u := newTUint()
+	globalUInt = u
+	t.v = 1
+}
+
+func tuQuiet() {
+	t, _ := newTU()
+	t.v = 1
+}
+
+// +checklocksreturnsfresh
+// +checklocksfresh:p
+func passThru2(p *gT) (*gT, error) {
+	return p, nil // +checklocksfail=returns an object that is not fresh
+}
+
+// +checklocksreturnsfresh
+// +checklocksfresh:p
+func newP3(p *gT) (*gT, *gT) {
+	return &gT{}, p // +checklocksfail=returns an object that is not fresh
+}
+
+// +checklocksreturnsfresh
+// +checklocksfresh:p
+func keepP(p *gT) (*gT, error) {
+	p.v = 1
+	return &gT{}, nil
+}
+
+// +checklocksreturnsfresh
+// +checklocksfresh:p
+func inField(p *gOM) (*gIn, error) {
+	return &p.in, nil // +checklocksfail=returns an object that is not fresh
 }

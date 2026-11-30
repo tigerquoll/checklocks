@@ -171,8 +171,9 @@ func (fs *freshState) isFreshAt(v ssa.Value, at ssa.Instruction, field int) bool
 		// pointer names that has to be unpublished, not the one named here.
 		field = rootField
 	}
+	anyField := holdsSeveralObjects(root)
 	for _, e := range fs.escapes[root] {
-		if e.field != allFields && e.field != field {
+		if !anyField && e.field != allFields && e.field != field {
 			continue
 		}
 		if fs.escapeReaches(root, e, at) {
@@ -293,6 +294,22 @@ func freshRootOf(v ssa.Value) (ssa.Value, int) {
 // reference that is not an error.
 func isReferenceResult(t types.Type) bool {
 	return isPointerLike(t) && !isErrorType(t)
+}
+
+// holdsSeveralObjects reports whether v is a call returning two or more references that are
+// not errors. A field index means nothing across results of different types.
+func holdsSeveralObjects(v ssa.Value) bool {
+	tup, ok := v.Type().(*types.Tuple)
+	if !ok {
+		return false
+	}
+	n := 0
+	for i := 0; i < tup.Len(); i++ {
+		if isReferenceResult(tup.At(i).Type()) {
+			n++
+		}
+	}
+	return n >= 2
 }
 
 // isErrorType reports whether t is the predeclared error type.
@@ -774,28 +791,39 @@ func (pc *passContext) checkFreshReturns(fn *ssa.Function) {
 		fs.escapes[root] = pc.escapesOf(root, allFields, false, true /* forExport */, nil, make(map[ssa.Value]bool))
 	}
 	multi := fn.Signature.Results().Len() > 1
+	notFresh := func(ret *ssa.Return) {
+		pc.maybeFail(ret.Pos(), "%s returns an object that is not fresh, but is declared to: it is either not allocated here nor from a constructor declaring one, or it is published before the return", fn.Name())
+	}
 	for _, b := range fn.Blocks {
 		ret, ok := b.Instrs[len(b.Instrs)-1].(*ssa.Return)
 		if !ok {
 			continue
 		}
 		for i, res := range ret.Results {
-			if !isPointerLike(res.Type()) {
-				continue
-			}
 			// An error result carries no object unless one is made into it, which
 			// the escape rules already see.
-			if multi && isErrorType(fn.Signature.Results().At(i).Type()) {
+			if !isPointerLike(res.Type()) || multi && isErrorType(fn.Signature.Results().At(i).Type()) {
+				// The object may not leave through a result the caller does not track.
+				if root, _ := freshRootOf(res); multi && fs.roots[root] {
+					pc.maybeFail(ret.Pos(), "%s returns its fresh object through a result that is not checked; return it only as a pointer", fn.Name())
+				}
 				continue
 			}
 			// There is no object behind a nil.
 			if c, ok := res.(*ssa.Const); ok && c.IsNil() {
 				continue
 			}
+			// A caller cannot tie a result to the argument it came from.
+			if root, _ := freshRootOf(res); multi {
+				if _, ok := root.(*ssa.Parameter); ok {
+					notFresh(ret)
+					continue
+				}
+			}
 			if pc.freshAtContract(fs, res, ret, allFields) {
 				continue
 			}
-			pc.maybeFail(ret.Pos(), "%s returns an object that is not fresh, but is declared to: it is either not allocated here nor from a constructor declaring one, or it is published before the return", fn.Name())
+			notFresh(ret)
 		}
 	}
 }
