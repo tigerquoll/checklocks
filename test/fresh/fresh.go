@@ -534,3 +534,67 @@ func helperPublishesInnerLock() {
 	storeMu(x)
 	x.in.g = 1
 }
+
+// --- an escape from a parameter with no fields publishes it -----------------------------------
+
+type aIn struct{ n int }
+
+type aElem struct{ in aIn }
+
+var sinkAIn *aIn
+
+type arrHolder struct {
+	mu sync.Mutex
+	// +checklocks:mu
+	arr [2]aElem
+}
+
+// +checklocksreturnsfresh
+func newArrHolder() *arrHolder { return &arrHolder{} }
+
+func pubArr(a *[2]aElem) { sinkAIn = &a[0].in }
+
+func arrayElementPublished() {
+	x := newArrHolder()
+	pubArr(&x.arr)
+	x.arr[0].in.n = 1 // +checklocksfail=invalid field access
+}
+
+func pubSlice(s []aElem) { sinkAIn = &s[0].in }
+
+// +checklocksreturnsfresh
+// +checklocksfresh:s
+func passOn(s []aElem) []aElem {
+	pubSlice(s)
+	return s // +checklocksfail=returns an object that is not fresh
+}
+
+// --- publishing one field of a nested struct counts for the whole struct field ----------------
+
+type pOuter struct {
+	k1 int
+	in nInner
+}
+
+// +checklocksreturnsfresh
+func newP() *pOuter { return &pOuter{} }
+
+type pEmbOuter struct {
+	k1 int
+	nInner
+}
+
+// +checklocksreturnsfresh
+func newPE() *pEmbOuter { return &pEmbOuter{} }
+
+func nestedSiblingEscape() {
+	x := newP()
+	sinkMu = &x.in.mu
+	x.in.g = 1 // +checklocksfail=invalid field access
+}
+
+func embeddedSiblingEscape() {
+	x := newPE()
+	sinkMu = &x.mu
+	x.g = 1 // +checklocksfail=invalid field access
+}

@@ -542,8 +542,10 @@ func (pc *passContext) computePublishes(fn *ssa.Function) bool {
 		if !isPointerLike(param.Type()) {
 			continue
 		}
+		_, isStruct := resolveStruct(param.Type())
 		for _, e := range pc.escapesOf(param, allFields, false, true /* forExport */, nil, make(map[ssa.Value]bool)) {
-			if !pc.publishesObject(e) {
+			// A parameter that is not a pointer to a struct has no fields to tell apart, so any escape from it publishes it.
+			if isStruct && !pc.publishesObject(e) {
 				continue
 			}
 			ff.Publishes = append(ff.Publishes, i)
@@ -561,9 +563,9 @@ func (pc *passContext) computePublishes(fn *ssa.Function) bool {
 // one field of it.
 //
 // A pointer to a field is not a handle on the object, so passing one on says nothing about
-// the rest of it. It does say something about that field, which is why a guarded field
-// counts: a goroutine holding the address of one can race with a write to it. The lock
-// itself is not a guarded field, which is what lets a constructor take its own lock.
+// the rest of it. It does say something about that field, which is why a path through a
+// guarded field counts: a goroutine holding the address of one can race with a write to it.
+// The lock itself is not a guarded field, which is what lets a constructor take its own lock.
 func (pc *passContext) publishesObject(e escapePoint) bool {
 	return e.field == allFields || e.guarded
 }
