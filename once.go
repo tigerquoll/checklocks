@@ -21,8 +21,8 @@ import (
 	"golang.org/x/tools/go/ssa"
 )
 
-// onceClosure is a literal that is only called or deferred and releases behind a flag: its entry block tests
-// the flag, the true arm only returns, the false arm stores true to the flag on every path to a return.
+// onceClosure is a literal that is only called or deferred and runs its body once behind a flag: its entry block
+// tests the flag, the true arm only returns, the false arm stores true to the flag on every path to a return.
 type onceClosure struct {
 	mc    *ssa.MakeClosure
 	fv    *ssa.FreeVar
@@ -44,7 +44,7 @@ func (pc *passContext) onceOf(fn *ssa.Function) *onceClosure {
 
 func recogniseOnce(fn *ssa.Function) *onceClosure {
 	parent := fn.Parent()
-	if parent == nil || len(fn.Blocks) == 0 || len(fn.Blocks[0].Preds) != 0 {
+	if parent == nil || fn.Recover != nil || len(fn.Blocks) == 0 || len(fn.Blocks[0].Preds) != 0 {
 		return nil
 	}
 	var mc *ssa.MakeClosure
@@ -101,10 +101,10 @@ func recogniseOnce(fn *ssa.Function) *onceClosure {
 	if !ok || !alloc.Heap || !flagUsedOnce(alloc, mc) {
 		return nil
 	}
-	if !returnsOnly(cond.Block().Succs[0]) || cond.Block().Succs[0] == cond.Block().Succs[1] {
+	if !returnsSoon(cond.Block().Succs[0]) || cond.Block().Succs[0] == cond.Block().Succs[1] {
 		return nil
 	}
-	if !storesBeforeReturn(cond.Block().Succs[1], fv, map[*ssa.BasicBlock]bool{}) {
+	if returnsUnset(cond.Block().Succs[1], fv) {
 		return nil
 	}
 	return &onceClosure{mc: mc, fv: fv, alloc: alloc, set: set}
@@ -156,6 +156,7 @@ func flagUsedOnce(alloc *ssa.Alloc, mc *ssa.MakeClosure) bool {
 	if refs == nil {
 		return false
 	}
+	var falseStore *ssa.Store
 	inits, closures := 0, 0
 	for _, ref := range *refs {
 		switch r := ref.(type) {
@@ -163,6 +164,7 @@ func flagUsedOnce(alloc *ssa.Alloc, mc *ssa.MakeClosure) bool {
 			if r.Addr != ssa.Value(alloc) || !constBool(r.Val, false) {
 				return false
 			}
+			falseStore = r
 			inits++
 		case *ssa.MakeClosure:
 			if r != mc {
@@ -173,7 +175,7 @@ func flagUsedOnce(alloc *ssa.Alloc, mc *ssa.MakeClosure) bool {
 			return false
 		}
 	}
-	return inits == 1 && closures == 1
+	return inits == 1 && closures == 1 && precedes(falseStore, mc)
 }
 
 func constBool(v ssa.Value, want bool) bool {
@@ -181,39 +183,65 @@ func constBool(v ssa.Value, want bool) bool {
 	return ok && c.Value != nil && c.Value.Kind() == constant.Bool && constant.BoolVal(c.Value) == want
 }
 
-func returnsOnly(b *ssa.BasicBlock) bool {
-	if len(b.Instrs) != 1 {
-		return false
+// precedes reports whether st runs before mc on every path to mc.
+func precedes(st *ssa.Store, mc *ssa.MakeClosure) bool {
+	if st.Block() != mc.Block() {
+		return st.Block().Dominates(mc.Block())
 	}
-	switch b.Instrs[0].(type) {
-	case *ssa.Return:
-		return true
-	case *ssa.Jump:
-		return len(b.Succs) == 1 && returnsOnly(b.Succs[0])
+	for _, inst := range st.Block().Instrs {
+		switch inst {
+		case ssa.Instruction(st):
+			return true
+		case ssa.Instruction(mc):
+			return false
+		}
 	}
 	return false
 }
 
-func storesBeforeReturn(b *ssa.BasicBlock, fv *ssa.FreeVar, seen map[*ssa.BasicBlock]bool) bool {
-	if seen[b] {
-		return false
+func returnsOnly(b *ssa.BasicBlock) bool {
+	_, ok := b.Instrs[len(b.Instrs)-1].(*ssa.Return)
+	return ok && len(b.Instrs) == 1
+}
+
+// returnsSoon reports whether b holds just a return, or just a jump to a block holding just a return.
+func returnsSoon(b *ssa.BasicBlock) bool {
+	if returnsOnly(b) {
+		return true
 	}
-	seen[b] = true
-	defer delete(seen, b)
+	_, ok := b.Instrs[len(b.Instrs)-1].(*ssa.Jump)
+	return ok && len(b.Instrs) == 1 && len(b.Succs) == 1 && returnsOnly(b.Succs[0])
+}
+
+// returnsUnset reports whether a return is reachable from start without a store of true to fv.
+func returnsUnset(start *ssa.BasicBlock, fv *ssa.FreeVar) bool {
+	seen := map[*ssa.BasicBlock]bool{}
+	work := []*ssa.BasicBlock{start}
+	for len(work) > 0 {
+		b := work[len(work)-1]
+		work = work[:len(work)-1]
+		if seen[b] {
+			continue
+		}
+		seen[b] = true
+		if setsFlag(b, fv) {
+			continue
+		}
+		if _, ok := b.Instrs[len(b.Instrs)-1].(*ssa.Return); ok {
+			return true
+		}
+		work = append(work, b.Succs...)
+	}
+	return false
+}
+
+func setsFlag(b *ssa.BasicBlock, fv *ssa.FreeVar) bool {
 	for _, inst := range b.Instrs {
 		if st, ok := inst.(*ssa.Store); ok && st.Addr == ssa.Value(fv) && constBool(st.Val, true) {
 			return true
 		}
 	}
-	if _, ok := b.Instrs[len(b.Instrs)-1].(*ssa.Return); ok {
-		return false
-	}
-	for _, s := range b.Succs {
-		if !storesBeforeReturn(s, fv, seen) {
-			return false
-		}
-	}
-	return true
+	return false
 }
 
 func (pc *passContext) onceFlag(fn *ssa.Function, ls *lockState) (o *onceClosure, flag, known bool) {

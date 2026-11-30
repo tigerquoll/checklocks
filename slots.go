@@ -37,9 +37,9 @@ type slotInfo struct {
 	slots map[ssa.Value]bool
 }
 
-// relevantSlots returns the slots of fn whose stored values a lock resolution may load,
-// computed once from fn's code and facts, never from walk state. It resolves no values:
-// it follows the operands valueAndObject follows.
+// relevantSlots returns the slots of fn whose stored values a lock resolution may load, and the flag
+// of each unlock-once closure fn makes, computed once from fn's code and facts, never from walk state.
+// It resolves no values: it follows the operands valueAndObject follows.
 func (pc *passContext) relevantSlots(fn *ssa.Function) *slotInfo {
 	si := pc.slotPass(fn)
 	if si == nil || si.slots != nil {
