@@ -110,7 +110,8 @@ const (
 // checkAtomicCall checks for an atomic access.
 //
 // inst is the instruction analyzed, object names the field in the decision log.
-func (pc *passContext) checkAtomicCall(inst ssa.Instruction, object string, ar atomicRules, context string) {
+// field is the origin of a field with no annotation whose address the call takes, or nil; see flushReports.
+func (pc *passContext) checkAtomicCall(inst ssa.Instruction, object string, field types.Object, ar atomicRules, context string) {
 	checked, ok, forceable, msg := pc.atomicVerdict(inst, ar)
 	if checked == nil {
 		return
@@ -129,7 +130,7 @@ func (pc *passContext) checkAtomicCall(inst ssa.Instruction, object string, ar a
 		pc.maybeFail(checked.Pos(), "illegal use of atomic-only field by %T instruction", checked)
 		return
 	}
-	pc.maybeFail(checked.Pos(), "%s", msg)
+	pc.maybeFailClause(checked.Pos(), "", field, "%s", msg)
 }
 
 // atomicVerdict says whether an atomic access is legal. It returns the instruction the
@@ -351,7 +352,7 @@ func (pc *passContext) checkGuards(wc *walkContext, inst almostInst, from ssa.Va
 		}
 		if refs := inst.Referrers(); refs != nil {
 			for _, otherInst := range *refs {
-				pc.checkAtomicCall(otherInst, object, ar, wc.context)
+				pc.checkAtomicCall(otherInst, object, nil, ar, wc.context)
 			}
 		}
 		// Check that this is not otherwise written non-atomically,
@@ -366,9 +367,13 @@ func (pc *passContext) checkGuards(wc *walkContext, inst almostInst, from ssa.Va
 			break
 		}
 		// Check that this is *not* used atomically.
+		var unannotated types.Object
+		if _, addr := inst.(*ssa.FieldAddr); addr && len(lgf.GuardedBy) == 0 {
+			unannotated = originObject(accessObj)
+		}
 		if refs := inst.Referrers(); refs != nil {
 			for _, otherInst := range *refs {
-				pc.checkAtomicCall(otherInst, object, nonAtomic, wc.context)
+				pc.checkAtomicCall(otherInst, object, unannotated, nonAtomic, wc.context)
 			}
 		}
 	}

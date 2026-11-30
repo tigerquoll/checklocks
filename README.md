@@ -185,6 +185,27 @@ operations on newly allocated objects (when detectable).
 are not annotated `+checkatomic`. Fields annotated `+checkatomic` are checked
 whatever this flag says.
 
+A field with no annotation at all whose address an atomic call takes is
+reported once for each package analyzed (a package and its test variant are
+one), at the first of those calls that survives suppression, in a file that is
+not a `_test.go` file where there is one. The row names the field and both
+remedies:
+
+```
+unexpected call to atomic function on field T.f, which has no annotation: mark it '+checkatomic' if every access is atomic, otherwise '+checklocksignore'
+```
+
+`T` is the named type whose declaration holds the field; the row says
+`on field f` for a struct with no name. `+checklocksignore`,
+`+checklocksforce` and `+checklocksfail` on a call line work as for any other
+report: an ignored call gives the row up to the next call, and a field whose
+every call is ignored gives none. The remedies are quoted so that the row can
+be pasted into `+checklocksfail=`. A field with a `+checklocks` guard keeps one
+row for each call, and so does a field read by value into an atomic call,
+saying only "unexpected call to atomic function"; a call that also takes the
+address of a field with no annotation still gives one row, which names that
+field where its row falls on that call.
+
 #### Mixed atomic access and lock enforcement
 
 Some members may allow read-only atomic access, but be protected against writes
@@ -1423,6 +1444,7 @@ The messages this document quotes, by analyzer:
 | `checklocks` | `... (locks: ...; lost track in an earlier pass of the loop containing line N: <lock>)` | [Locks lost in a loop](#locks-lost-in-a-loop) |
 | `checklocks` | `... (locks: ...; lost track of other locks in an earlier pass of the loop containing line N)` | [Locks lost in a loop](#locks-lost-in-a-loop) |
 | any | `missing expected failure` | [Development](#development) |
+| `checklocks` | `unexpected call to atomic function on field T.f, which has no annotation: mark it '+checkatomic' if every access is atomic, otherwise '+checklocksignore'` | [Atomic access](#atomic-access) |
 | `checklocks` | `range loop body ends an iteration without <lock> held` | [Range-over-func bodies](#range-over-func-bodies) |
 | `checklocks` | `return with unexpected locks held` | [Range-over-func bodies](#range-over-func-bodies) |
 | `checklocks` | `annotation ts.mu does not have a match any parameter, return value or global` | [Function literals and closures](#function-literals-and-closures) |

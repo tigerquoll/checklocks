@@ -244,7 +244,7 @@ func TestFlushReportsLineTie(t *testing.T) {
 	pass := &analysis.Pass{Fset: fset, Report: func(d analysis.Diagnostic) { got = append(got, d.Message) }}
 	pc := &passContext{pass: pass, collect: true, expectations: newExpectations(pass, checkLocksAnnotations, true)}
 	a, b := f.Pos(20), f.Pos(40)
-	pc.pending = []pendingReport{{a, "x (locks: none)", ""}, {b, "x (locks: none)", ""}, {a, "x (locks: none)", "; lost"}}
+	pc.pending = []pendingReport{{pos: a, msg: "x (locks: none)"}, {pos: b, msg: "x (locks: none)"}, {pos: a, msg: "x (locks: none)", clause: "; lost"}}
 	pc.flushReports()
 	if want := []string{"x (locks: none)", "x (locks: none)"}; !slices.Equal(got, want) {
 		t.Errorf("reports %q, want %q", got, want)

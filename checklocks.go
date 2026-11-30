@@ -288,6 +288,9 @@ type pendingReport struct {
 
 	// clause is the lost-lock text for the end of msg's lock list; see lostClause.
 	clause string
+
+	// field is the origin of the unannotated field a grouped atomic report names, else nil.
+	field types.Object
 }
 
 // withClause puts clause inside the closing parenthesis of msg.
@@ -301,7 +304,7 @@ func withClause(msg, clause string) string {
 // maybeFail collects a potential failure where this pass collects, and otherwise
 // reports it immediately as the embedded expectations do.
 func (pc *passContext) maybeFail(pos token.Pos, fmtStr string, args ...any) {
-	pc.maybeFailClause(pos, "", fmtStr, args...)
+	pc.maybeFailClause(pos, "", nil, fmtStr, args...)
 }
 
 // maybeFailLocks is maybeFail for a report ending in the lock list of ls, which gains ls's lost locks.
@@ -310,10 +313,11 @@ func (pc *passContext) maybeFailLocks(ls *lockState, pos token.Pos, fmtStr strin
 	if ls.markerSet() {
 		clause = pc.lostClause(ls, pos)
 	}
-	pc.maybeFailClause(pos, clause, fmtStr, args...)
+	pc.maybeFailClause(pos, clause, nil, fmtStr, args...)
 }
 
-func (pc *passContext) maybeFailClause(pos token.Pos, clause, fmtStr string, args ...any) {
+// maybeFailClause collects a failure; field, when set, names the unannotated field it stands for.
+func (pc *passContext) maybeFailClause(pos token.Pos, clause string, field types.Object, fmtStr string, args ...any) {
 	msg := fmt.Sprintf(fmtStr, args...)
 	pc.parityFinding(pos, "%s", withClause(msg, clause))
 	if pc.emit == emitWalk {
@@ -323,22 +327,65 @@ func (pc *passContext) maybeFailClause(pos token.Pos, clause, fmtStr string, arg
 		pc.expectations.maybeFail(pos, "%s", withClause(msg, clause))
 		return
 	}
-	pc.pending = append(pc.pending, pendingReport{pos: pos, msg: msg, clause: clause})
+	pc.pending = append(pc.pending, pendingReport{pos: pos, msg: msg, clause: clause, field: field})
 }
 
 // flushReports emits the collected reports. The walk reaches a site once per path, in
-// block-graph order, so exact repeats are dropped and the rest sorted by position.
+// block-graph order, so exact repeats are dropped and the rest sorted by position. A report
+// on an unannotated field passes every site through consider, and prints once per field at
+// the surviving site atomicRowBefore prefers. Where such a report shares a position with a
+// by-value one, it absorbs it, and keeps the old text if the field's row is elsewhere.
 func (pc *passContext) flushReports() {
 	pending := pc.pending
 	pc.pending = nil
 	slices.SortStableFunc(pending, func(a, b pendingReport) int {
-		return cmp.Or(comparePos(pc.pass.Fset, a.pos, b.pos), cmp.Compare(a.pos, b.pos), strings.Compare(a.msg, b.msg), strings.Compare(a.clause, b.clause))
+		return cmp.Or(comparePos(pc.pass.Fset, a.pos, b.pos), cmp.Compare(a.pos, b.pos), strings.Compare(a.msg, b.msg), strings.Compare(a.clause, b.clause), compareFields(a.field, b.field))
 	})
-	// A report seen in a known state and a lost one prints once, without the clause.
-	for _, r := range slices.CompactFunc(pending, func(a, b pendingReport) bool { return a.pos == b.pos && a.msg == b.msg }) {
-		if msg, ok := pc.consider(r.pos, "%s", withClause(r.msg, r.clause)); ok {
-			pc.pass.Report(analysis.Diagnostic{Pos: r.pos, Message: msg})
+	byValue := make(map[token.Pos]bool)
+	for _, r := range pending {
+		if r.field == nil && r.msg == unexpectedAtomicCall {
+			byValue[r.pos] = true
 		}
+	}
+	// A report seen in a known state and a lost one prints once, without the clause.
+	pending = slices.CompactFunc(pending, func(a, b pendingReport) bool { return a.pos == b.pos && a.msg == b.msg })
+	type row struct {
+		pos   token.Pos
+		msg   string
+		field types.Object
+	}
+	var rows []row
+	chosen := make(map[types.Object]int)
+	texts := make(map[types.Object]string)
+	for _, r := range pending {
+		msg := withClause(r.msg, r.clause)
+		if r.field != nil {
+			if texts[r.field] == "" {
+				texts[r.field] = atomicFieldText(r.field)
+			}
+			msg = texts[r.field]
+		}
+		msg, ok := pc.consider(r.pos, "%s", msg)
+		if !ok {
+			continue
+		}
+		rows = append(rows, row{r.pos, msg, r.field})
+		if r.field == nil {
+			continue
+		}
+		if i, seen := chosen[r.field]; !seen || atomicRowBefore(pc.pass.Fset, r.pos, rows[i].pos) {
+			chosen[r.field] = len(rows) - 1
+		}
+	}
+	for i, r := range rows {
+		switch {
+		case r.field == nil || chosen[r.field] == i:
+		case byValue[r.pos]:
+			r.msg = unexpectedAtomicCall
+		default:
+			continue
+		}
+		pc.pass.Report(analysis.Diagnostic{Pos: r.pos, Message: r.msg})
 	}
 }
 
