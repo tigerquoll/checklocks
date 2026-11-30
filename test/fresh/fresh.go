@@ -986,3 +986,184 @@ func breakBeforePub(n int, c bool) {
 		globalGT = t
 	}
 }
+
+// --- a constructor's comparisons, nil results and error results do not count against it ---
+
+var (
+	globalErr error
+	globalGOI *gOI
+)
+
+func cmpNil() {
+	t := newGT()
+	if t == nil {
+		return
+	}
+	t.v = 1
+}
+
+func cmpOther() {
+	t := newGT()
+	if t != globalGT {
+		t.v = 1
+	}
+}
+
+func cmpThenPub() {
+	t := newGT()
+	if t != nil {
+		globalGT = t
+	}
+	t.v = 1 // +checklocksfail=invalid field access
+}
+
+func cmpParam(t *gT) bool { return t == globalGT }
+
+func cmpParamCaller() {
+	t := newGT()
+	cmpParam(t)
+	t.v = 1
+}
+
+// +checklocksreturnsfresh
+func newNilRes(b bool) *gT {
+	if b {
+		return nil
+	}
+	return &gT{}
+}
+
+// +checklocksreturnsfresh
+func newE() (*gT, error) { return &gT{}, nil }
+
+func mayFail() error { return nil }
+
+// +checklocksreturnsfresh
+func newEN() (*gT, error) {
+	if err := mayFail(); err != nil {
+		return nil, err
+	}
+	return &gT{}, nil
+}
+
+// +checklocksreturnsfresh
+func newNamed() (t *gT, err error) {
+	t = &gT{}
+	return
+}
+
+func useE() {
+	t, err := newE()
+	if err != nil {
+		return
+	}
+	t.v = 1
+}
+
+// +checklocksreturnsfresh
+func newOK() (*gT, bool) { return &gT{}, true }
+
+func useOK() {
+	t, ok := newOK()
+	if ok {
+		t.v = 1
+	}
+}
+
+func prevPassOther2() {
+	var p *gT
+	for {
+		globalGT = p
+		t := newGT()
+		t.v = 1
+		p = t
+	}
+}
+
+// +checklocksreturnsfresh
+func newBad() (*gT, error) {
+	t := &gT{}
+	return t, fmt.Errorf("%p", t) // +checklocksfail=returns an object that is not fresh
+}
+
+type eT struct {
+	mu sync.Mutex
+	v  int // +checklocks:mu
+}
+
+func (*eT) Error() string { return "e" }
+
+// +checklocksreturnsfresh
+func newSelfErr() (*eT, error) {
+	e := &eT{}
+	return e, e // +checklocksfail=returns an object that is not fresh
+}
+
+func useEPub() {
+	t, _ := newE()
+	globalGT = t
+	t.v = 1 // +checklocksfail=invalid field access
+}
+
+// +checklocksreturnsfresh
+func newErr1() error {
+	return globalErr // +checklocksfail=returns an object that is not fresh
+}
+
+// +checklocksfresh:e
+func takesFreshErr(e error) {}
+
+func errNotFresh() {
+	_, err := newE()
+	takesFreshErr(err) // +checklocksfail=requires an unpublished object
+}
+
+// +checklocksreturnsfresh
+func newPair() (*gT, *gT) {
+	t := &gT{}
+	return t, t
+}
+
+func pairPub() {
+	a, b := newPair()
+	globalGT = a
+	b.v = 1 // +checklocksfail=invalid field access
+}
+
+type gOI struct {
+	k  int
+	in gIn
+}
+
+// +checklocksreturnsfresh
+func newOutIn() (*gOI, *gIn) {
+	o := &gOI{}
+	return o, &o.in
+}
+
+func outInPub() {
+	o, in := newOutIn()
+	globalGOI = o
+	in.g = 1 // +checklocksfail=invalid field access
+}
+
+// +checklocksreturnsfresh
+func newPhi(b bool) *gT {
+	var t *gT
+	if b {
+		t = &gT{}
+	}
+	return t // +checklocksfail=returns an object that is not fresh
+}
+
+// +checklocksreturnsfresh
+func newGCE() (*gC, error) { return &gC{}, nil }
+
+func regE() {
+	c, _ := newGCE()
+	t := newGT()
+	c.mu.Lock()
+	c.one = t
+	c.mu.Unlock()
+	t.v = 1 // +checklocksfail=invalid field access
+}

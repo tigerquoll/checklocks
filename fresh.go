@@ -277,10 +277,27 @@ func freshRootOf(v ssa.Value) (ssa.Value, int) {
 			v = x.X
 		case *ssa.Convert:
 			v = x.X
+		case *ssa.Extract:
+			// A reference result of a call is a view of the call's one object.
+			if !isReferenceResult(x.Type()) {
+				return v, field
+			}
+			v = x.Tuple
 		default:
 			return v, field
 		}
 	}
+}
+
+// isReferenceResult reports whether a result type can carry an object a constructor made: a
+// reference that is not an error.
+func isReferenceResult(t types.Type) bool {
+	return isPointerLike(t) && !isErrorType(t)
+}
+
+// isErrorType reports whether t is the predeclared error type.
+func isErrorType(t types.Type) bool {
+	return types.Identical(t, types.Universe.Lookup("error").Type())
 }
 
 // computeFresh works out which objects in a function start unpublished, and where each of
@@ -406,6 +423,17 @@ func (pc *passContext) escapesOf(v ssa.Value, field int, guarded bool, forExport
 			out = append(out, pc.escapesOf(x, field, guarded, forExport, unpublished, seen)...)
 		case *ssa.Convert:
 			out = append(out, pc.escapesOf(x, field, guarded, forExport, unpublished, seen)...)
+		case *ssa.Extract:
+			// A reference result is a view of the call's object; any other
+			// component carries nothing of it.
+			if isReferenceResult(x.Type()) {
+				out = append(out, pc.escapesOf(x, field, guarded, forExport, unpublished, seen)...)
+			}
+		case *ssa.BinOp:
+			// A comparison yields a bool and hands the object to no one.
+			if x.Op != token.EQL && x.Op != token.NEQ {
+				escape(x)
+			}
 		case *ssa.UnOp:
 			if x.Op == token.MUL && x.X == v {
 				// A load through the pointer produces the value of a field,
@@ -745,13 +773,23 @@ func (pc *passContext) checkFreshReturns(fn *ssa.Function) {
 	for root := range fs.roots {
 		fs.escapes[root] = pc.escapesOf(root, allFields, false, true /* forExport */, nil, make(map[ssa.Value]bool))
 	}
+	multi := fn.Signature.Results().Len() > 1
 	for _, b := range fn.Blocks {
 		ret, ok := b.Instrs[len(b.Instrs)-1].(*ssa.Return)
 		if !ok {
 			continue
 		}
-		for _, res := range ret.Results {
+		for i, res := range ret.Results {
 			if !isPointerLike(res.Type()) {
+				continue
+			}
+			// An error result carries no object unless one is made into it, which
+			// the escape rules already see.
+			if multi && isErrorType(fn.Signature.Results().At(i).Type()) {
+				continue
+			}
+			// There is no object behind a nil.
+			if c, ok := res.(*ssa.Const); ok && c.IsNil() {
 				continue
 			}
 			if pc.freshAtContract(fs, res, ret, allFields) {

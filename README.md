@@ -621,6 +621,12 @@ func build(parent *Queue, name string) {
 goroutine yet. It is verified in the function that carries it: what is returned
 must itself be freshly allocated, or from another such constructor, and must not
 have been published on the way to the `return`.
+A literal `nil` result passes. On a function with several results the annotation
+covers every result that is a reference and not an `error`, and a caller sees them
+as one object: publishing any of them ends the freshness of all. Error results are
+not checked, but an error made from the object publishes it. An `(T, error)`
+constructor was reported at every return before this, and no multi-result
+constructor in this repository relies on that older meaning.
 
 `+checklocksfresh:p` says a parameter must arrive unpublished, and is verified at
 every call site. Both the guarded fields of such an object and the lock
@@ -643,6 +649,7 @@ code that can run after that point.
 | stored into a **lock-guarded** field of an object that is not itself unpublished | **not** published by that store, for the rest of the function (see Limits) |
 | stored into a lock-guarded field of an object this function built, or of a `+checklocksfresh` parameter | published |
 | passed to a function that returns it (`func id(t *T) *T { return t }`) | published |
+| compared with `==` or `!=` | not published |
 | `go f(x)` where `f` declares `x` `+checklocksfresh` | reported if `x` is published before or after the `go` statement |
 | `&obj.field` taken and passed on | publishes that field, not the object |
 | `&obj.inner` of a nested struct or array value holding a guarded field outside a lock, passed on | publishes that field here; the object, to callers and at the sites in the next row |
