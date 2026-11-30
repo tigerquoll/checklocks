@@ -544,7 +544,8 @@ func (pc *passContext) computePublishes(fn *ssa.Function) bool {
 		}
 		_, isStruct := resolveStruct(param.Type())
 		for _, e := range pc.escapesOf(param, allFields, false, true /* forExport */, nil, make(map[ssa.Value]bool)) {
-			// A parameter that is not a pointer to a struct has no fields to tell apart, so any escape from it publishes it.
+			// A parameter that is not a pointer to a struct has no fields to tell apart, so
+			// any escape from it publishes it.
 			if isStruct && !pc.publishesObject(e) {
 				continue
 			}
