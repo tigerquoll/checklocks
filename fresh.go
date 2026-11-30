@@ -19,6 +19,7 @@ import (
 	"go/token"
 	"go/types"
 	"maps"
+	"slices"
 
 	"golang.org/x/tools/go/ssa"
 )
@@ -174,17 +175,18 @@ func (fs *freshState) isFreshAt(v ssa.Value, at ssa.Instruction, field int) bool
 		if e.field != allFields && e.field != field {
 			continue
 		}
-		if fs.escapeReaches(e, at) {
+		if fs.escapeReaches(root, e, at) {
 			return false
 		}
 	}
 	return true
 }
 
-// escapeReaches reports whether an escape can have happened by the time at runs. A deferred
-// call runs at the return, so every other escape in the function precedes it. A goroutine
-// runs concurrently, so an escape either side of its go statement can precede it.
-func (fs *freshState) escapeReaches(e escapePoint, at ssa.Instruction) bool {
+// escapeReaches reports whether an escape of root can have happened by the time at runs. A
+// deferred call runs at the return, so every other escape in the function precedes it. A
+// goroutine runs concurrently, so an escape either side of its go statement can precede it.
+func (fs *freshState) escapeReaches(root ssa.Value, e escapePoint, at ssa.Instruction) bool {
+	def, _ := root.(ssa.Instruction)
 	switch a := at.(type) {
 	case *ssa.Defer:
 		if e.inst != a {
@@ -192,10 +194,50 @@ func (fs *freshState) escapeReaches(e escapePoint, at ssa.Instruction) bool {
 		}
 	case *ssa.Go:
 		if e.inst != a {
-			return fs.canReach(e.inst, a) || fs.canReach(a, e.inst)
+			return fs.canReachSameObject(def, e.inst, a) || fs.canReachSameObject(def, a, e.inst)
 		}
 	}
-	return fs.canReach(e.inst, at)
+	return fs.canReachSameObject(def, e.inst, at)
+}
+
+// canReachSameObject is canReach along a path that does not run def again, which would make
+// a different object. A root with no defining instruction, a parameter, has no such path.
+func (fs *freshState) canReachSameObject(def, from, to ssa.Instruction) bool {
+	if !fs.canReach(from, to) {
+		return false
+	}
+	if def == nil || def.Block() == nil || from.Block() == nil || to.Block() == nil {
+		return true
+	}
+	db, fb, tb := def.Block(), from.Block(), to.Block()
+	if !fs.reaches[db][db] {
+		return true
+	}
+	if fb == tb && fs.order[from] < fs.order[to] && !(db == fb && fs.order[from] < fs.order[def] && fs.order[def] < fs.order[to]) {
+		return true
+	}
+	// Otherwise the path leaves from's block and enters to's, through whole blocks that
+	// must not include the one defining the root.
+	if db == fb && fs.order[def] > fs.order[from] || db == tb && fs.order[def] < fs.order[to] {
+		return false
+	}
+	seen := make(map[*ssa.BasicBlock]bool)
+	work := slices.Clone(fb.Succs)
+	for len(work) > 0 {
+		b := work[len(work)-1]
+		work = work[:len(work)-1]
+		if seen[b] {
+			continue
+		}
+		seen[b] = true
+		if b == tb {
+			return true
+		}
+		if b != db {
+			work = append(work, b.Succs...)
+		}
+	}
+	return false
 }
 
 // canReach reports whether the first instruction can execute before the second.
@@ -470,11 +512,10 @@ func (pc *passContext) protectedPublication(inst ssa.Instruction, dst ssa.Value,
 	if !ok {
 		return false
 	}
-	// An unpublished container has no lock held on it, and its own publication would have
-	// to end the freshness of everything inside it, which is a reachability question this
-	// analysis does not answer.
+	// An unpublished container has no lock held on it, and its own publication would have to
+	// end the freshness of what is inside it, which this analysis does not track.
 	root, _ := freshRootOf(fa.X)
-	if unpublished.roots[root] {
+	if unpublished != nil && unpublished.roots[root] {
 		return false
 	}
 	fieldObj, ok := findField(fa.X.Type(), fa.Field)
@@ -678,7 +719,7 @@ func (pc *passContext) freshAtContract(fs *freshState, v ssa.Value, at ssa.Instr
 		if rootField != allFields && e.field != allFields && e.field != rootField {
 			continue
 		}
-		if pc.publishesObject(e) && fs.escapeReaches(e, at) {
+		if pc.publishesObject(e) && fs.escapeReaches(root, e, at) {
 			return false
 		}
 	}

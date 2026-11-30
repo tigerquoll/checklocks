@@ -741,7 +741,7 @@ func g3e() { t := newGT(); defer setLocked(t); sinkMuAny = &t.mu } // +checklock
 func g3loop(n int) {
 	for i := 0; i < n; i++ {
 		c := newGC()
-		defer bump(c) // +checklocksfail=must hold c.mu
+		defer bump(c)
 	}
 }
 
@@ -876,7 +876,7 @@ func goThenReturn() *gT {
 func goLoop(n int) {
 	for i := 0; i < n; i++ {
 		t := newGT()
-		go setV(t) // +checklocksfail=requires an unpublished object
+		go setV(t)
 	}
 }
 
@@ -905,4 +905,48 @@ func goIgnored() {
 	t := newGT()
 	globalGT = t
 	go setV(t)
+}
+
+// +checklocksreturnsfresh
+// +checklocksfresh:t
+func (t *gT) with() *gT { return t }
+
+func withLoop(n int) {
+	for i := 0; i < n; i++ {
+		t := newGT()
+		t = t.with()
+		t.v = 3
+	}
+}
+
+func pubLoop(n int) {
+	for i := 0; i < n; i++ {
+		t := newGT()
+		t.v = 1
+		globalGT = t
+	}
+}
+
+func innerGo(n int) {
+	for i := 0; i < n; i++ {
+		t := newGT()
+		for j := 0; j < n; j++ {
+			go setV(t) // +checklocksfail=requires an unpublished object
+		}
+	}
+}
+
+func outerRoot(n int) {
+	t := newGT()
+	for i := 0; i < n; i++ {
+		t.v = 1 // +checklocksfail=invalid field access
+		globalGT = t
+	}
+}
+
+func innerDefer(n int) {
+	c := newGC()
+	for i := 0; i < n; i++ {
+		defer bump(c) // +checklocksfail=must hold c.mu
+	}
 }

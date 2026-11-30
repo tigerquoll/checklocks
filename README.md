@@ -640,9 +640,9 @@ code that can run after that point.
 | captured by a closure or a `go` statement | published |
 | passed to a parameter the callee publishes | published |
 | passed to a function nothing is known about | published |
-| stored into a **lock-guarded** field of an object that is not itself unpublished | **not** published for the rest of that critical section |
+| stored into a **lock-guarded** field of an object that is not itself unpublished | **not** published by that store, for the rest of the function (see Limits) |
 | stored into a lock-guarded field of an object this function built, or of a `+checklocksfresh` parameter | published |
-| a parameter returned by a function (`func id(t *T) *T { return t }`), then passed to it | published |
+| passed to a function that returns it (`func id(t *T) *T { return t }`) | published |
 | `go f(x)` where `f` declares `x` `+checklocksfresh` | reported if `x` is published before or after the `go` statement |
 | `&obj.field` taken and passed on | publishes that field, not the object |
 | `&obj.inner` of a nested struct or array value holding a guarded field outside a lock, passed on | publishes that field here; the object, to callers and at the sites in the next row |
@@ -657,14 +657,17 @@ Two of those need a word. **Taking the address of a field is not a handle on the
 object**: a goroutine holding `&q.lock` can lock the queue and cannot read
 `q.name`, and since taking the lock's address is what every lock call does, the
 opposite rule would leave nothing fresh anywhere. **Publishing into a guarded
-container** is safe exactly as long as the lock is held, which is why it holds
-for the rest of that critical section and not beyond it: a callee that inserts
-its argument into a map and returns has published it as far as its caller is
-concerned, and the caller's next unguarded write is reported.
+container** is safe exactly as long as the lock is held. The analysis does not
+end it at the release, so an unguarded write after the `Unlock` in the same
+function is not reported (see Limits). A callee that inserts its argument into a
+map and returns has published it as far as its caller is concerned, and the
+caller's next unguarded write is reported.
 
 A method that returns its receiver publishes it. A caller keeps freshness by
 annotating the method `+checklocksreturnsfresh` and `+checklocksfresh` and
-continuing with the result (`t = t.with()`).
+continuing with the result only (`t = t.with()`): a second name kept for the
+receiver is not tied to the result, and publishing it does not end the result's
+freshness.
 
 #### Limits
 
@@ -677,6 +680,8 @@ continuing with the result (`t = t.with()`).
     answer.
 *   A variable captured by a closure is address-taken, and freshness is lost for
     the whole function rather than from the capture onwards.
+*   A store into a lock-guarded field keeps the object fresh after the lock is
+    released, for the rest of the function.
 
 ### Derived exclusions
 
