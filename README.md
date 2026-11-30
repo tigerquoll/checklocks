@@ -642,6 +642,9 @@ code that can run after that point.
 | passed to a function nothing is known about | published |
 | stored into a **lock-guarded** field of an object this function did not build | **not** published for the rest of that critical section |
 | `&obj.field` taken and passed on | publishes that field, not the object |
+| `&obj.inner` of a nested struct or array value holding a guarded field outside a lock, passed on | publishes that field here; the object, to callers and at the sites in the next row |
+| a guarded field already published, at the return of a `+checklocksreturnsfresh` function, a `+checklocksfresh` argument or an elided lock precondition | published |
+| a deferred call | runs at the return, so every other publication the function records precedes it |
 
 Every case the table does not name publishes. An unknown callee — an interface
 method, a function outside the analyzed packages — publishes everything it is

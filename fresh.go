@@ -127,8 +127,8 @@ type escapePoint struct {
 	// chain of fields it is the outermost, the one directly in the root.
 	field int
 
-	// guarded is set when a field on the path to the escape is lock guarded or cannot
-	// be resolved.
+	// guarded is set when a field on the path to the escape, or one held by value in what
+	// escapes, is lock guarded, or a field on the path cannot be resolved.
 	guarded bool
 }
 
@@ -173,11 +173,20 @@ func (fs *freshState) isFreshAt(v ssa.Value, at ssa.Instruction, field int) bool
 		if e.field != allFields && e.field != field {
 			continue
 		}
-		if fs.canReach(e.inst, at) {
+		if fs.escapeReaches(e, at) {
 			return false
 		}
 	}
 	return true
+}
+
+// escapeReaches reports whether an escape can have happened by the time at runs. A deferred
+// call runs at the return, so every other escape in the function precedes it.
+func (fs *freshState) escapeReaches(e escapePoint, at ssa.Instruction) bool {
+	if d, ok := at.(*ssa.Defer); ok && e.inst != d {
+		return true
+	}
+	return fs.canReach(e.inst, at)
 }
 
 // canReach reports whether the first instruction can execute before the second.
@@ -309,7 +318,13 @@ func (pc *passContext) escapesOf(v ssa.Value, field int, guarded bool, forExport
 	}
 	var out []escapePoint
 	escape := func(inst ssa.Instruction) {
-		out = append(out, escapePoint{inst: inst, field: field, guarded: guarded})
+		g := guarded
+		if !g && field != allFields {
+			if p, ok := types.Unalias(v.Type()).Underlying().(*types.Pointer); ok {
+				g = pc.containsGuarded(p.Elem())
+			}
+		}
+		out = append(out, escapePoint{inst: inst, field: field, guarded: g})
 	}
 	for _, ref := range *refs {
 		switch x := ref.(type) {
@@ -386,6 +401,43 @@ func (pc *passContext) escapesOf(v ssa.Value, field int, guarded bool, forExport
 		}
 	}
 	return out
+}
+
+// containsGuarded reports whether a value of type t holds a lock guarded field, looking
+// through struct fields and array elements. A lock is not looked into: taking its address
+// is how it is locked.
+func (pc *passContext) containsGuarded(t types.Type) bool {
+	seen := make(map[*types.Named]bool)
+	var walk func(types.Type) bool
+	walk = func(t types.Type) bool {
+		if n, ok := types.Unalias(t).(*types.Named); ok {
+			if seen[n] {
+				return false
+			}
+			seen[n] = true
+		}
+		if isLockTypeIn(pc.pass, t) {
+			return false
+		}
+		switch u := t.Underlying().(type) {
+		case *types.Array:
+			return walk(u.Elem())
+		case *types.Struct:
+			for i := 0; i < u.NumFields(); i++ {
+				f := u.Field(i)
+				if isLockTypeIn(pc.pass, f.Type()) {
+					continue
+				}
+				var lgf lockGuardFacts
+				pc.importLockGuardFacts(f, &lgf)
+				if len(lgf.GuardedBy) > 0 || walk(f.Type()) {
+					return true
+				}
+			}
+		}
+		return false
+	}
+	return walk(t)
 }
 
 // protectedPublication reports whether a value put into dst stays unreachable for the rest
@@ -598,6 +650,25 @@ func isPointerLike(t types.Type) bool {
 	return false
 }
 
+// freshAtContract is isFreshAt for a site that vouches for an object on someone else's
+// behalf: an escape of any guarded field ends freshness there as well. For a pointer into
+// the object only that field's escapes count, as in isFreshAt.
+func (pc *passContext) freshAtContract(fs *freshState, v ssa.Value, at ssa.Instruction, field int) bool {
+	if !fs.isFreshAt(v, at, field) {
+		return false
+	}
+	root, rootField := freshRootOf(v)
+	for _, e := range fs.escapes[root] {
+		if rootField != allFields && e.field != allFields && e.field != rootField {
+			continue
+		}
+		if pc.publishesObject(e) && fs.escapeReaches(e, at) {
+			return false
+		}
+	}
+	return true
+}
+
 // checkFreshReturns checks the declaration that a function returns an unpublished object.
 //
 // This is where the whole arrangement stops being an assertion: a call site trusts the
@@ -622,7 +693,7 @@ func (pc *passContext) checkFreshReturns(fn *ssa.Function) {
 			if !isPointerLike(res.Type()) {
 				continue
 			}
-			if fs.isFreshAt(res, ret, allFields) {
+			if pc.freshAtContract(fs, res, ret, allFields) {
 				continue
 			}
 			pc.maybeFail(ret.Pos(), "%s returns an object that is not fresh, but is declared to: it is either not allocated here nor from a constructor declaring one, or it is published before the return", fn.Name())
@@ -675,7 +746,7 @@ func (pc *passContext) freshArgument(wc *walkContext, site callSite, fg function
 			field = direct.Field
 		}
 	}
-	return wc.fresh.isFreshAt(args[pg.Index], site.instr, field)
+	return pc.freshAtContract(wc.fresh, args[pg.Index], site.instr, field)
 }
 
 // checkFreshArgs checks, at a call site, that what is passed to a parameter declared to
@@ -700,7 +771,7 @@ func (pc *passContext) checkFreshArgs(wc *walkContext, call ssa.CallInstruction,
 			continue
 		}
 		arg := common.Args[index]
-		fresh := wc.fresh.isFreshAt(arg, call, allFields)
+		fresh := pc.freshAtContract(wc.fresh, arg, call, allFields)
 		pc.decide(decisionAt{inst: call, pos: call.Pos(), context: wc.context}, freshArg, fresh, callee.Name(), index)
 		if fresh {
 			continue

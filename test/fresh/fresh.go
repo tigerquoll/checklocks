@@ -19,7 +19,10 @@
 // two places, and neither of them can see the whole story on its own.
 package fresh
 
-import "sync"
+import (
+	"fmt"
+	"sync"
+)
 
 // classLock is a lock that carries something of its own, so that a constructor has a reason
 // to call a method ON THE LOCK. That call passes a pointer to the lock field, not to the
@@ -597,4 +600,197 @@ func embeddedSiblingEscape() {
 	x := newPE()
 	sinkMu = &x.mu
 	x.g = 1 // +checklocksfail=invalid field access
+}
+
+// --- a contract site sees a guarded field that has already escaped ----------------------------
+
+var (
+	sinkGIn   *gIn
+	sinkGIn3  *[2]gIn
+	sinkGInP  **gIn
+	sinkGLk   *gLk
+	globalGC  *gC
+	globalGT  *gT
+	sinkMuAny *sync.Mutex
+)
+
+type gT struct {
+	mu sync.Mutex
+	v  int // +checklocks:mu
+}
+
+type gC struct {
+	mu  sync.Mutex
+	one *gT // +checklocks:mu
+}
+
+// +checklocksreturnsfresh
+func newGT() *gT { return &gT{} }
+
+// +checklocksreturnsfresh
+func newGC() *gC { return &gC{} }
+
+// +checklocks:c.mu
+func bump(c *gC) { c.one = nil }
+
+// +checklocks:t.mu
+func setLocked(t *gT) { t.v = 9 }
+
+// +checklocksfresh:q
+func setV(q *gT) { q.v = 1 }
+
+type gIn struct {
+	mu sync.Mutex
+	g  int // +checklocks:mu
+}
+
+type gOut struct {
+	k  int
+	in gIn
+}
+
+// +checklocksreturnsfresh
+func newGOut() *gOut { return &gOut{} }
+
+func storeIn(p *gOut) { sinkGIn = &p.in }
+
+func helperWholeNested() {
+	x := newGOut()
+	storeIn(x)
+	x.in.g = 1 // +checklocksfail=invalid field access
+}
+
+func inlineWholeNested() {
+	x := newGOut()
+	sinkGIn = &x.in
+	x.in.g = 1 // +checklocksfail=invalid field access
+}
+
+// +checklocksreturnsfresh
+func newOutLeakIn() *gOut { x := &gOut{}; storeIn(x); return x } // +checklocksfail=returns an object that is not fresh
+
+// +checklocksreturnsfresh
+func newOutLeakInInline() *gOut { x := &gOut{}; sinkGIn = &x.in; return x } // +checklocksfail=returns an object that is not fresh
+
+type gOut3 struct{ in [2]gIn }
+
+// +checklocksreturnsfresh
+func newGOut3() *gOut3 { return &gOut3{} }
+
+func storeIn3(p *gOut3) { sinkGIn3 = &p.in }
+
+// +checklocksfresh:p
+func takeGOut3(p *gOut3) {}
+
+func helperNestedArray() {
+	x := newGOut3()
+	storeIn3(x)
+	takeGOut3(x)  // +checklocksfail=requires an unpublished object
+	x.in[0].g = 1 // +checklocksfail=invalid field access
+}
+
+type gOut4 struct {
+	mu sync.Mutex
+	k  int // +checklocks:mu
+	in *gIn
+}
+
+// +checklocksreturnsfresh
+func newGOut4() *gOut4 { return &gOut4{} }
+
+func storeIn4(p *gOut4) { sinkGInP = &p.in }
+
+func helperPointerField() {
+	x := newGOut4()
+	storeIn4(x)
+	x.k = 1
+}
+
+func g5() {
+	t := newGT()
+	p := &t.v
+	go func() { *p = 2 }()
+	setV(t) // +checklocksfail=requires an unpublished object
+}
+
+func g5L() {
+	t := newGT()
+	p := &t.v
+	go func() { *p = 2 }()
+	setLocked(t) // +checklocksfail=must hold t.mu
+}
+
+// +checklocksreturnsfresh
+func newLeaky() *gT {
+	t := &gT{}
+	p := &t.v
+	go func() { *p = 2 }()
+	return t // +checklocksfail=returns an object that is not fresh
+}
+
+func g3() { c := newGC(); defer bump(c) }
+
+func g3b() { t := newGT(); defer setV(t) }
+
+func g3c() { c := newGC(); defer bump(c); globalGC = c } // +checklocksfail=must hold c.mu
+
+func g3d() { t := newGT(); defer setV(t); globalGT = t } // +checklocksfail=requires an unpublished object
+
+func g3e() { t := newGT(); defer setLocked(t); sinkMuAny = &t.mu } // +checklocksfail=must hold t.mu
+
+func g3loop(n int) {
+	for i := 0; i < n; i++ {
+		c := newGC()
+		defer bump(c) // +checklocksfail=must hold c.mu
+	}
+}
+
+type gOut2 struct {
+	mu sync.Mutex
+	v  int // +checklocks:mu
+	in gIn
+}
+
+// +checklocksreturnsfresh
+func newGOut2() *gOut2 { return &gOut2{} }
+
+// +checklocks:p.mu
+func needInMu(p *gIn) {}
+
+func interiorArgument() {
+	x := newGOut2()
+	p := &x.v
+	go func() { *p = 2 }()
+	needInMu(&x.in)
+}
+
+// +checklockslocktype
+type gLk struct {
+	mu sync.Mutex
+	n  int // +checklocks:mu
+}
+
+type gQ struct {
+	lock gLk
+	name string // +checklocks:lock
+}
+
+// +checklocksreturnsfresh
+func newGQ() *gQ { return &gQ{} }
+
+func storeLock(q *gQ) { sinkGLk = &q.lock }
+
+func lockTypeNotDescended() {
+	q := newGQ()
+	storeLock(q)
+	q.name = "y"
+}
+
+// +checklocksfresh:q
+func takeGQ(q *gQ) {}
+
+func lockTakenThenTake() {
+	q := &gQ{}
+	_ = fmt.Sprintf("%p", &q.lock)
+	takeGQ(q)
 }
