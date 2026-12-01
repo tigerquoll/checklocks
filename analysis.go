@@ -1178,6 +1178,7 @@ func (r *blockRecord) setFold(call ssa.CallInstruction, exit *lockState) {
 	r.folds[call] = exit
 }
 
+// isAlloc reports whether v is an allocation made in the function being checked.
 func isAlloc(v ssa.Value) bool {
 	_, ok := v.(*ssa.Alloc)
 	return ok

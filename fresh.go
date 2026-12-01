@@ -297,13 +297,63 @@ func freshRootOf(v ssa.Value) (ssa.Value, int) {
 	}
 }
 
+// isArrayPointer reports whether t points to an array, whose elements are stored inside the
+// object pointed to.
 func isArrayPointer(t types.Type) bool {
-	p, ok := t.Underlying().(*types.Pointer)
+	p, ok := coreUnderlying(t).(*types.Pointer)
 	if !ok {
 		return false
 	}
-	_, ok = p.Elem().Underlying().(*types.Array)
+	_, ok = coreUnderlying(p.Elem()).(*types.Array)
 	return ok
+}
+
+// coreUnderlying is the underlying type of t, or for a type parameter the one underlying
+// type all its constraint's terms share. It is nil when there is none.
+func coreUnderlying(t types.Type) types.Type {
+	tp, ok := types.Unalias(t).(*types.TypeParam)
+	if !ok {
+		return t.Underlying()
+	}
+	var terms []types.Type
+	if !constraintTerms(tp.Constraint(), &terms) || len(terms) == 0 {
+		return nil
+	}
+	for _, term := range terms[1:] {
+		if !types.Identical(term, terms[0]) {
+			return nil
+		}
+	}
+	return terms[0]
+}
+
+// constraintTerms collects the underlying types of the terms of a constraint, reporting
+// false for one that names a term it cannot resolve.
+func constraintTerms(c types.Type, out *[]types.Type) bool {
+	switch x := types.Unalias(c).(type) {
+	case *types.TypeParam:
+		return false
+	case *types.Union:
+		for i := range x.Len() {
+			if !constraintTerms(x.Term(i).Type(), out) {
+				return false
+			}
+		}
+		return true
+	case *types.Interface:
+		for i := range x.NumEmbeddeds() {
+			if !constraintTerms(x.EmbeddedType(i), out) {
+				return false
+			}
+		}
+		return true
+	default:
+		if iface, ok := x.Underlying().(*types.Interface); ok {
+			return constraintTerms(iface, out)
+		}
+		*out = append(*out, x.Underlying())
+		return true
+	}
 }
 
 // isReferenceResult reports whether a result type can carry an object a constructor made: a
@@ -846,8 +896,8 @@ func (pc *passContext) checkFreshReturns(fn *ssa.Function) {
 	}
 }
 
-// unindexedRoot is freshRootOf that also steps through an element address, so a pointer
-// into an array field of an object resolves to the object.
+// unindexedRoot is freshRootOf that also steps through a slice element's address, so a
+// pointer into a slice resolves to the value it was indexed from.
 func unindexedRoot(v ssa.Value) ssa.Value {
 	for {
 		root, _ := freshRootOf(v)

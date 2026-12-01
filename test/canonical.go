@@ -131,3 +131,23 @@ func canonPubArrLocal() {
 	canonPubArrSink = a
 	a.arr[0].value = 2
 }
+
+type canonTPElem struct {
+	mu    sync.Mutex
+	value int // +checklocksfail=may require checklocks annotation for mu, used with lock held 100% of the time
+}
+
+func canonTPLocked(e *canonTPElem) {
+	e.mu.Lock()
+	e.value = 1
+	e.mu.Unlock()
+}
+
+// The only unlocked access is an element of a local array reached through a type parameter.
+func canonTPLocal[P ~*[2]canonTPElem]() {
+	var a [2]canonTPElem
+	p := P(&a)
+	p[0].value = 2
+}
+
+func canonTPUse() { canonTPLocal[*[2]canonTPElem]() }

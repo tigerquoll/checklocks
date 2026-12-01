@@ -1492,3 +1492,21 @@ func lockedIn() {
 	a := &t4In{}
 	lockedEFn(&a.in)
 }
+
+func tpLocal[P ~*[2]t4E]() {
+	var a [2]t4E
+	p := P(&a)
+	p[0].x = 1
+}
+
+func tpPub[P ~*[2]t4E]() {
+	var a [2]t4E
+	p := P(&a)
+	sinkAny(p)
+	p[0].x = 1 // +checklocksfail=invalid field access
+}
+
+func tpUse() {
+	tpLocal[*[2]t4E]()
+	tpPub[*[2]t4E]()
+}
