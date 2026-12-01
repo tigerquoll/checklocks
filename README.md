@@ -677,7 +677,8 @@ given, so the failure mode of not knowing is a report rather than a silence.
 Two of those need a word. **Taking the address of a field is not a handle on the
 object**: a goroutine holding `&q.lock` can lock the queue and cannot read
 `q.name`, and since taking the lock's address is what every lock call does, the
-opposite rule would leave nothing fresh anywhere. **Publishing into a guarded
+opposite rule would leave nothing fresh anywhere. A field address turned into an
+integer or float is a handle on the object, since pointer arithmetic recovers it. **Publishing into a guarded
 container** is safe exactly as long as the lock is held. The analysis does not
 end it at the release, so an unguarded write after the `Unlock` in the same
 function is not reported (see Limits). A callee that inserts its argument into a
@@ -728,6 +729,8 @@ freshness.
     result is merged from two paths or converted to a named pointer type. An annotated
     constructor, or code in one function, still treats a field address as
     publishing only that field.
+*   A field address passed on as an `unsafe.Pointer` and turned back into its
+    container elsewhere is not followed.
 
 ### Derived exclusions
 

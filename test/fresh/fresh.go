@@ -2671,3 +2671,217 @@ func newFhdlRelay() *gT {
 	t.v = 2 // +checklocksfail=invalid field access
 	return t
 }
+
+var silSink *gT
+
+type silH struct{}
+
+func (silH) keep(t *gT) { silSink = t }
+
+func silMethodValue() {
+	t := &gT{}
+	k := silH{}.keep
+	k(t)
+	t.v = 2 // +checklocksfail=invalid field access
+}
+
+var silFloatSink float64
+
+type silFH struct{}
+
+func (silFH) keep(f float64) { silFloatSink = f }
+
+func silMethodValueFloat() {
+	t := &gT{}
+	k := silFH{}.keep
+	k(float64(uintptr(unsafe.Pointer(t))))
+	t.v = 2 // +checklocksfail=invalid field access
+}
+
+type silE struct{ silH }
+
+func silPromoted() {
+	t := &gT{}
+	k := silE{}.keep
+	k(t)
+	t.v = 2 // +checklocksfail=invalid field access
+}
+
+func silDirect() {
+	t := &gT{}
+	silH{}.keep(t)
+	t.v = 2 // +checklocksfail=invalid field access
+}
+
+func silMethodExpr() {
+	t := &gT{}
+	f := silH.keep
+	f(silH{}, t)
+	t.v = 2 // +checklocksfail=invalid field access
+}
+
+type silP struct{}
+
+var silPSink *silP
+
+func (h *silP) reg(t *gT) { silPSink = h }
+
+func silReceiverOnly() {
+	h := &silP{}
+	t := &gT{}
+	k := h.reg
+	k(t)
+	t.v = 2
+}
+
+func silFieldHandleFloat() {
+	t := &gT{}
+	fhdlStashFloat(float64(uintptr(unsafe.Pointer(&t.mu))))
+	t.v = 2 // +checklocksfail=invalid field access
+}
+
+var silIntSink uintptr
+
+func silStashInt(n uintptr) { silIntSink = n }
+
+func silFieldHandleInt() {
+	t := &gT{}
+	silStashInt(uintptr(unsafe.Pointer(&t.mu)))
+	t.v = 2 // +checklocksfail=invalid field access
+}
+
+func silOwnLock() *gT {
+	t := &gT{}
+	t.mu.Lock()
+	t.v = 1
+	t.mu.Unlock()
+	return t
+}
+
+type silN struct {
+	mu sync.Mutex
+	n  int64
+	v  int // +checklocks:mu
+}
+
+func silNoStore(p *int64) { _ = *p }
+
+func silFieldPointerStays() {
+	s := &silN{}
+	silNoStore((*int64)(unsafe.Pointer(&s.n)))
+	s.v = 2
+}
+
+var silChainSink *gT
+
+func silChainCaller() {
+	t := &gT{}
+	silCh0(t)
+	t.v = 2 // +checklocksfail=invalid field access
+}
+
+func silCh0(t *gT)   { silCh1(t) }
+func silCh1(t *gT)   { silCh2(t) }
+func silCh2(t *gT)   { silCh3(t) }
+func silCh3(t *gT)   { silCh4(t) }
+func silCh4(t *gT)   { silCh5(t) }
+func silCh5(t *gT)   { silCh6(t) }
+func silCh6(t *gT)   { silCh7(t) }
+func silCh7(t *gT)   { silCh8(t) }
+func silCh8(t *gT)   { silCh9(t) }
+func silCh9(t *gT)   { silCh10(t) }
+func silCh10(t *gT)  { silCh11(t) }
+func silCh11(t *gT)  { silCh12(t) }
+func silCh12(t *gT)  { silCh13(t) }
+func silCh13(t *gT)  { silCh14(t) }
+func silCh14(t *gT)  { silCh15(t) }
+func silCh15(t *gT)  { silCh16(t) }
+func silCh16(t *gT)  { silCh17(t) }
+func silCh17(t *gT)  { silCh18(t) }
+func silCh18(t *gT)  { silCh19(t) }
+func silCh19(t *gT)  { silCh20(t) }
+func silCh20(t *gT)  { silCh21(t) }
+func silCh21(t *gT)  { silCh22(t) }
+func silCh22(t *gT)  { silCh23(t) }
+func silCh23(t *gT)  { silCh24(t) }
+func silCh24(t *gT)  { silCh25(t) }
+func silCh25(t *gT)  { silCh26(t) }
+func silCh26(t *gT)  { silCh27(t) }
+func silCh27(t *gT)  { silCh28(t) }
+func silCh28(t *gT)  { silCh29(t) }
+func silCh29(t *gT)  { silCh30(t) }
+func silCh30(t *gT)  { silCh31(t) }
+func silCh31(t *gT)  { silCh32(t) }
+func silCh32(t *gT)  { silCh33(t) }
+func silCh33(t *gT)  { silCh34(t) }
+func silCh34(t *gT)  { silCh35(t) }
+func silCh35(t *gT)  { silCh36(t) }
+func silCh36(t *gT)  { silCh37(t) }
+func silCh37(t *gT)  { silCh38(t) }
+func silCh38(t *gT)  { silCh39(t) }
+func silCh39(t *gT)  { silCh40(t) }
+func silCh40(t *gT)  { silCh41(t) }
+func silCh41(t *gT)  { silCh42(t) }
+func silCh42(t *gT)  { silCh43(t) }
+func silCh43(t *gT)  { silCh44(t) }
+func silCh44(t *gT)  { silCh45(t) }
+func silCh45(t *gT)  { silCh46(t) }
+func silCh46(t *gT)  { silCh47(t) }
+func silCh47(t *gT)  { silCh48(t) }
+func silCh48(t *gT)  { silCh49(t) }
+func silCh49(t *gT)  { silCh50(t) }
+func silCh50(t *gT)  { silCh51(t) }
+func silCh51(t *gT)  { silCh52(t) }
+func silCh52(t *gT)  { silCh53(t) }
+func silCh53(t *gT)  { silCh54(t) }
+func silCh54(t *gT)  { silCh55(t) }
+func silCh55(t *gT)  { silCh56(t) }
+func silCh56(t *gT)  { silCh57(t) }
+func silCh57(t *gT)  { silCh58(t) }
+func silCh58(t *gT)  { silCh59(t) }
+func silCh59(t *gT)  { silCh60(t) }
+func silCh60(t *gT)  { silCh61(t) }
+func silCh61(t *gT)  { silCh62(t) }
+func silCh62(t *gT)  { silCh63(t) }
+func silCh63(t *gT)  { silCh64(t) }
+func silCh64(t *gT)  { silCh65(t) }
+func silCh65(t *gT)  { silCh66(t) }
+func silCh66(t *gT)  { silCh67(t) }
+func silCh67(t *gT)  { silCh68(t) }
+func silCh68(t *gT)  { silCh69(t) }
+func silCh69(t *gT)  { silCh70(t) }
+func silCh70(t *gT)  { silCh71(t) }
+func silCh71(t *gT)  { silCh72(t) }
+func silCh72(t *gT)  { silCh73(t) }
+func silCh73(t *gT)  { silCh74(t) }
+func silCh74(t *gT)  { silCh75(t) }
+func silCh75(t *gT)  { silCh76(t) }
+func silCh76(t *gT)  { silCh77(t) }
+func silCh77(t *gT)  { silCh78(t) }
+func silCh78(t *gT)  { silCh79(t) }
+func silCh79(t *gT)  { silCh80(t) }
+func silCh80(t *gT)  { silCh81(t) }
+func silCh81(t *gT)  { silCh82(t) }
+func silCh82(t *gT)  { silCh83(t) }
+func silCh83(t *gT)  { silCh84(t) }
+func silCh84(t *gT)  { silCh85(t) }
+func silCh85(t *gT)  { silCh86(t) }
+func silCh86(t *gT)  { silCh87(t) }
+func silCh87(t *gT)  { silCh88(t) }
+func silCh88(t *gT)  { silCh89(t) }
+func silCh89(t *gT)  { silCh90(t) }
+func silCh90(t *gT)  { silCh91(t) }
+func silCh91(t *gT)  { silCh92(t) }
+func silCh92(t *gT)  { silCh93(t) }
+func silCh93(t *gT)  { silCh94(t) }
+func silCh94(t *gT)  { silCh95(t) }
+func silCh95(t *gT)  { silCh96(t) }
+func silCh96(t *gT)  { silCh97(t) }
+func silCh97(t *gT)  { silCh98(t) }
+func silCh98(t *gT)  { silCh99(t) }
+func silCh99(t *gT)  { silCh100(t) }
+func silCh100(t *gT) { silCh101(t) }
+func silCh101(t *gT) { silCh102(t) }
+func silCh102(t *gT) { silCh103(t) }
+func silCh103(t *gT) { silCh104(t) }
+func silCh104(t *gT) { silChainSink = t }

@@ -20,6 +20,7 @@ import (
 	"go/types"
 	"maps"
 	"slices"
+	"strconv"
 
 	"golang.org/x/tools/go/ssa"
 )
@@ -100,9 +101,19 @@ func intsString(in []int) string {
 		if i > 0 {
 			out += ","
 		}
-		out += string(rune('0' + n))
+		out += strconv.Itoa(n)
 	}
 	return out
+}
+
+// isBoundMethod reports whether fn is the synthetic wrapper of a method value, which takes
+// the method's parameters after the receiver.
+func isBoundMethod(fn *ssa.Function) bool {
+	if len(fn.FreeVars) != 1 || fn.Signature.Recv() != nil {
+		return false
+	}
+	obj := funcObject(fn)
+	return obj != nil && obj.Type().(*types.Signature).Recv() != nil
 }
 
 // hasIndex reports whether an index set contains n.
@@ -115,7 +126,7 @@ func hasIndex(in []int, n int) bool {
 	return false
 }
 
-// maxPublishRounds bounds the Publishes and the derivation fixpoints; both settle well inside it.
+// maxPublishRounds bounds the derivation fixpoint, which settles well inside it.
 const maxPublishRounds = 100
 
 // escapePoint is one place a value stops being unpublished.
@@ -399,8 +410,9 @@ func (pc *passContext) computeFresh(fn *ssa.Function, outer *freshState) *freshS
 	}
 	fs.reaches = blockReachability(fn)
 
-	// A parameter declared to arrive unpublished starts as a root.
-	if obj := funcObject(fn); obj != nil {
+	// A parameter declared to arrive unpublished starts as a root. A bound-method wrapper
+	// has no receiver parameter, so the method's indices do not apply to it.
+	if obj := funcObject(fn); obj != nil && !isBoundMethod(fn) {
 		var ff freshFacts
 		if pc.pass.ImportObjectFact(obj, &ff) {
 			for _, index := range ff.FreshParams {
@@ -505,7 +517,12 @@ func (pc *passContext) escapesOf(v ssa.Value, field int, guarded bool, forExport
 			if p, ok := coreUnderlying(x.X.Type()).(*types.Pointer); ok && field != allFields {
 				g = g || pc.containsGuarded(p.Elem())
 			}
-			out = append(out, pc.escapesOf(x, field, g, forExport, unpublished, seen)...)
+			f := field
+			// Pointer arithmetic on a number recovers the whole object from a field address.
+			if b, ok := coreUnderlying(x.Type()).(*types.Basic); ok && b.Info()&(types.IsInteger|types.IsFloat) != 0 {
+				f = allFields
+			}
+			out = append(out, pc.escapesOf(x, f, g, forExport, unpublished, seen)...)
 		case *ssa.Extract:
 			// A reference result is a view of the call's object; any other
 			// component carries nothing of it.
@@ -725,13 +742,18 @@ func (pc *passContext) callPublishes(call ssa.CallInstruction, v ssa.Value) bool
 		// packages both land here.
 		return true
 	}
+	// A bound wrapper's arguments leave out the receiver, which the method's indices count.
+	offset := 0
+	if isBoundMethod(callee) {
+		offset = 1
+	}
 	args := common.Args
 	published := false
 	for i, arg := range args {
 		if arg != v {
 			continue
 		}
-		if hasIndex(ff.Publishes, i) {
+		if hasIndex(ff.Publishes, i+offset) {
 			published = true
 		}
 	}
@@ -1051,15 +1073,13 @@ func (pc *passContext) computeFreshFacts(funcs []*ssa.Function) {
 	for _, fn := range funcs {
 		pc.seedPublishes(fn)
 	}
-	for round := 0; round < maxPublishRounds; round++ {
-		changed := false
+	// Publishes only grows and is bounded by the parameters, so this ends without a round bound.
+	for changed := true; changed; {
+		changed = false
 		for _, fn := range funcs {
 			if pc.computePublishes(fn) {
 				changed = true
 			}
-		}
-		if !changed {
-			break
 		}
 	}
 
