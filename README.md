@@ -163,7 +163,7 @@ lock must refer to one of:
 An unexported global lock is enforceable only within the package that declares
 it; see [Unexported global locks](#unexported-global-locks).
 
-Checks may be elided on newly allocated objects, as they are for
+Checks are elided on a newly allocated object until it is published, as they are for
 [atomic access](#atomic-access).
 
 ### Atomic access
@@ -179,7 +179,7 @@ type foo struct {
 ```
 
 This will ensure that all accesses to bar are atomic, with the exception of
-operations on newly allocated objects (when detectable).
+operations on a newly allocated object before it is published (when detectable).
 
 `-checklocks.atomic` (default true) reports atomic operations on fields that
 are not annotated `+checkatomic`. Fields annotated `+checkatomic` are checked

@@ -1311,3 +1311,184 @@ func newIAP() (*gA, unsafe.Pointer) {
 	a := &gA{}
 	return a, unsafe.Pointer(&a.arr[0]) // +checklocksfail=returns its fresh object through a result that is not checked
 }
+
+// --- a local object is checked once it is published -------------------------------------------
+
+type t4E struct {
+	mu sync.Mutex
+	x  int // +checklocks:mu
+}
+
+type t4AE struct {
+	arr [2]t4E
+}
+
+type t4In struct {
+	in t4E
+}
+
+type t4Slot struct {
+	mu sync.Mutex
+	p  *gT // +checklocks:mu
+}
+
+type t4AC struct {
+	arr [2]t4Slot
+}
+
+var (
+	globalT4AC *t4AC
+	sinkT4E    *t4E
+)
+
+func useGT(t *gT) { _ = t }
+
+func sinkAny(v any) { _ = v }
+
+func quietGT(t *gT) { _ = t }
+
+// +checklocksreturnsfresh
+func newT4AE() *t4AE { return &t4AE{} }
+
+func pubThen() {
+	t := &gT{}
+	globalGT = t
+	t.v = 1 // +checklocksfail=invalid field access
+}
+
+func goThen() {
+	t := &gT{}
+	go useGT(t)
+	t.v = 1 // +checklocksfail=invalid field access
+}
+
+func anyThen() {
+	t := &gT{}
+	sinkAny(t)
+	t.v = 1 // +checklocksfail=invalid field access
+}
+
+func arrPub() {
+	a := &t4AE{}
+	sinkAny(a)
+	a.arr[1].x = 1 // +checklocksfail=invalid field access
+}
+
+func arrPubIdx(i int) {
+	a := &t4AE{}
+	sinkAny(a)
+	a.arr[i].x = 1 // +checklocksfail=invalid field access
+}
+
+func elemAddrPub() {
+	a := &t4AE{}
+	sinkT4E = &a.arr[0]
+	a.arr[0].x = 1 // +checklocksfail=invalid field access
+}
+
+func arrElemStore() {
+	t := newGT()
+	c := &t4AC{}
+	sl := &c.arr[0]
+	sl.mu.Lock()
+	sl.p = t
+	sl.mu.Unlock()
+	globalT4AC = c
+	t.v = 1 // +checklocksfail=invalid field access
+}
+
+// +checklocksreturnsfresh
+// +checklocksfresh:s
+func leakS(s []t4E) (*t4AE, unsafe.Pointer) {
+	return &t4AE{}, unsafe.Pointer(&s[1]) // +checklocksfail=returns its fresh object through a result that is not checked
+}
+
+func accessBeforePub() {
+	t := &gT{}
+	t.v = 1
+	globalGT = t
+}
+
+func calleeNoPub() {
+	t := &gT{}
+	quietGT(t)
+	t.v = 1
+}
+
+func arrLocal() {
+	a := &t4AE{}
+	a.arr[1].x = 1
+}
+
+func arrVar() {
+	var arr [2]t4E
+	arr[0].x = 1
+}
+
+func ctorArrElem() {
+	a := newT4AE()
+	a.arr[0].x = 1
+}
+
+func loopPub(n int) {
+	for i := 0; i < n; i++ {
+		t := &gT{}
+		t.v = 1
+		globalGT = t
+	}
+}
+
+func lockedAfterPub() {
+	t := &gT{}
+	globalGT = t
+	t.mu.Lock()
+	t.v = 1
+	t.mu.Unlock()
+}
+
+func arrLockedAfterPub() {
+	a := &t4AE{}
+	sinkAny(a)
+	e := &a.arr[1]
+	e.mu.Lock()
+	e.x = 1
+	e.mu.Unlock()
+}
+
+// +checklocksreturnsfresh
+func retElem() *t4E {
+	a := &t4AE{}
+	return &a.arr[0]
+}
+
+// +checklocksreturnsfresh
+func retIn() *t4E {
+	a := &t4In{}
+	return &a.in
+}
+
+// +checklocksfresh:e
+func takeEFn(e *t4E) { e.x = 1 }
+
+func takeE() {
+	a := &t4AE{}
+	takeEFn(&a.arr[0])
+}
+
+func takeIn() {
+	a := &t4In{}
+	takeEFn(&a.in)
+}
+
+// +checklocks:e.mu
+func lockedEFn(e *t4E) { e.x = 1 }
+
+func lockedE() {
+	a := &t4AE{}
+	lockedEFn(&a.arr[0])
+}
+
+func lockedIn() {
+	a := &t4In{}
+	lockedEFn(&a.in)
+}

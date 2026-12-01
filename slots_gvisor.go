@@ -23,9 +23,6 @@ import (
 
 // accessRoot visits the base of a field access whose guards or aliases resolve through it.
 func (pc *passContext) accessRoot(base ssa.Value, field int, visit func(ssa.Value)) {
-	if freshAlloc(base) {
-		return
-	}
 	if obj, ok := findField(base.Type(), field); ok {
 		var lgf lockGuardFacts
 		pc.importLockGuardFacts(obj, &lgf)

@@ -87,3 +87,47 @@ func canonTwoInstancesHeld(a, b *canonHint) {
 	b.mu.Unlock()
 	a.mu.Unlock()
 }
+
+type canonPubField struct {
+	mu    sync.Mutex
+	value int // +checklocksfail=may require checklocks annotation for mu, used with lock held 100% of the time
+}
+
+var canonPubSink *canonPubField
+
+func canonPubFieldLocked(p *canonPubField) {
+	p.mu.Lock()
+	p.value = 1
+	p.mu.Unlock()
+}
+
+// A local object's unlocked write after it is published leaves the hint as it was.
+func canonPubFieldLocal() {
+	p := &canonPubField{}
+	canonPubSink = p
+	p.value = 2
+}
+
+type canonPubElem struct {
+	mu    sync.Mutex
+	value int // +checklocksfail=may require checklocks annotation for mu, used with lock held 100% of the time
+}
+
+type canonPubArr struct {
+	arr [2]canonPubElem
+}
+
+var canonPubArrSink *canonPubArr
+
+func canonPubElemLocked(e *canonPubElem) {
+	e.mu.Lock()
+	e.value = 1
+	e.mu.Unlock()
+}
+
+// The same through an element of an array held in the object.
+func canonPubArrLocal() {
+	a := &canonPubArr{}
+	canonPubArrSink = a
+	a.arr[0].value = 2
+}

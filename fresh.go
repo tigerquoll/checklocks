@@ -278,6 +278,13 @@ func freshRootOf(v ssa.Value) (ssa.Value, int) {
 			v = x.X
 		case *ssa.Convert:
 			v = x.X
+		case *ssa.IndexAddr:
+			// An element of an array held in an object is part of that object; a slice's
+			// backing array is a separate one.
+			if !isArrayPointer(x.X.Type()) {
+				return v, field
+			}
+			v = x.X
 		case *ssa.Extract:
 			// A reference result of a call is a view of the call's one object.
 			if !isReferenceResult(x.Type()) {
@@ -288,6 +295,15 @@ func freshRootOf(v ssa.Value) (ssa.Value, int) {
 			return v, field
 		}
 	}
+}
+
+func isArrayPointer(t types.Type) bool {
+	p, ok := t.Underlying().(*types.Pointer)
+	if !ok {
+		return false
+	}
+	_, ok = p.Elem().Underlying().(*types.Array)
+	return ok
 }
 
 // isReferenceResult reports whether a result type can carry an object a constructor made: a

@@ -379,7 +379,8 @@ func (pc *passContext) checkGuards(wc *walkContext, inst almostInst, from ssa.Va
 	}
 
 	// Check inferred locks.
-	if accessObj.Pkg() == pc.pass.Pkg {
+	// A local object is not counted toward a hint, however late in its life it is accessed.
+	if root, _ := freshRootOf(from); accessObj.Pkg() == pc.pass.Pkg && !isAlloc(root) {
 		pc.recordObservation(inst, from, accessObj, ls, guardsHeld)
 	}
 }
@@ -1177,27 +1178,9 @@ func (r *blockRecord) setFold(call ssa.CallInstruction, exit *lockState) {
 	r.folds[call] = exit
 }
 
-// freshAlloc indicates that v has been allocated within the local scope. There
-// is no lock checking done on objects that are freshly allocated.
-func freshAlloc(v ssa.Value) bool {
-	switch x := v.(type) {
-	case *ssa.Alloc:
-		return true
-	case *ssa.FieldAddr:
-		return freshAlloc(x.X)
-	case *ssa.Field:
-		return freshAlloc(x.X)
-	case *ssa.IndexAddr:
-		return freshAlloc(x.X)
-	case *ssa.Index:
-		return freshAlloc(x.X)
-	case *ssa.Convert:
-		return freshAlloc(x.X)
-	case *ssa.ChangeType:
-		return freshAlloc(x.X)
-	default:
-		return false
-	}
+func isAlloc(v ssa.Value) bool {
+	_, ok := v.(*ssa.Alloc)
+	return ok
 }
 
 // isWrite indicates that this value is used as the addr field in a store.
@@ -1337,11 +1320,11 @@ func (pc *passContext) checkInstruction(inst ssa.Instruction, wc *walkContext, l
 		// state, but this is intentional.
 		ls.store(x.Addr, x.Val)
 	case *ssa.Field:
-		if !freshAlloc(x.X) && !wc.lff.Ignore {
+		if !wc.lff.Ignore {
 			pc.checkFieldAccess(wc, x, x.X, x.Field, ls, false)
 		}
 	case *ssa.FieldAddr:
-		if !freshAlloc(x.X) && !wc.lff.Ignore {
+		if !wc.lff.Ignore {
 			pc.checkFieldAccess(wc, x, x.X, x.Field, ls, isWrite(x))
 		}
 	case *ssa.Call:
