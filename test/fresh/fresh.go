@@ -2474,3 +2474,149 @@ func keyFirstCaller() {
 	t := newKeyFirst()
 	t.v = 2 // +checklocksfail=invalid field access
 }
+
+// --- a function derives a fresh result only when it fills in a new object ----------------------
+
+var drfHeadUnsafe unsafe.Pointer
+
+func drfPubHeadUnsafe(p *keyFirst) { drfHeadUnsafe = unsafe.Pointer(&p.head) }
+
+func newDrfHeadUnsafe() *keyFirst {
+	t := &keyFirst{}
+	drfPubHeadUnsafe(t)
+	return t
+}
+
+func drfHeadUnsafeCaller() {
+	t := newDrfHeadUnsafe()
+	t.v = 2 // +checklocksfail=invalid field access
+}
+
+var drfHeadInt *int
+
+func drfPubHeadInt(p *keyFirst) { drfHeadInt = &p.head }
+
+func newDrfHeadInt() *keyFirst {
+	t := &keyFirst{}
+	drfPubHeadInt(t)
+	return t
+}
+
+func drfHeadIntCaller() {
+	t := newDrfHeadInt()
+	t.v = 2 // +checklocksfail=invalid field access
+}
+
+func drfPubHeadVia(p *keyFirst) { drfPubHeadInt(p) }
+
+func newDrfHeadChain() *keyFirst {
+	t := &keyFirst{}
+	drfPubHeadVia(t)
+	return t
+}
+
+func drfHeadChainCaller() {
+	t := newDrfHeadChain()
+	t.v = 2 // +checklocksfail=invalid field access
+}
+
+var drfMuSink *sync.Mutex
+
+func (o *keyFirst) drfRegMu() { drfMuSink = &o.mu }
+
+func newDrfRegMu() *keyFirst {
+	t := &keyFirst{}
+	t.drfRegMu()
+	return t
+}
+
+func drfRegMuCaller() {
+	t := newDrfRegMu()
+	t.v = 2 // +checklocksfail=invalid field access
+}
+
+var drfFloatSink float64
+
+func drfStashFloat(f float64) { drfFloatSink = f }
+
+func newDrfFloat() *gT {
+	t := &gT{}
+	drfStashFloat(float64(uintptr(unsafe.Pointer(t))))
+	return t
+}
+
+func drfFloatCaller() {
+	t := newDrfFloat()
+	t.v = 2 // +checklocksfail=invalid field access
+}
+
+type drfPun struct {
+	a  int
+	b  [8]byte
+	f0 int
+}
+
+var drfPunSink *int
+
+func drfPunHelper(p *keyFirst) { q := (*drfPun)(unsafe.Pointer(p)); drfPunSink = &q.f0 }
+
+func newDrfPun() *keyFirst {
+	t := &keyFirst{}
+	drfPunHelper(t)
+	return t
+}
+
+func drfPunCaller() {
+	t := newDrfPun()
+	t.v = 2 // +checklocksfail=invalid field access
+}
+
+var drfRegGlobal = &drfKeeper{}
+
+type drfKeeper struct{}
+
+func (*drfKeeper) keep(t *gT) { globalGT = t }
+
+func newDrfBound() *gT {
+	t := &gT{}
+	f := drfRegGlobal.keep
+	f(t)
+	return t
+}
+
+func drfBoundCaller() {
+	t := newDrfBound()
+	t.v = 2 // +checklocksfail=invalid field access
+}
+
+func drfRead(t *gT) bool { return t != nil }
+
+// Limit: a call on the object, even a read-only one, stops derivation.
+func newDrfReadOnly() *gT {
+	t := &gT{}
+	_ = drfRead(t)
+	return t
+}
+
+func drfReadOnlyCaller() {
+	t := newDrfReadOnly()
+	t.v = 2 // +checklocksfail=invalid field access
+}
+
+type drfSelf struct {
+	mu   sync.Mutex
+	v    int // +checklocks:mu
+	self *drfSelf
+}
+
+// Limit: an object stored into itself is not filled in from outside.
+func newDrfSelf() *drfSelf {
+	t := &drfSelf{}
+	t.self = t
+	return t
+}
+
+func drfSelfCaller() {
+	t := newDrfSelf()
+	t.v = 2 // +checklocksfail=invalid field access
+}

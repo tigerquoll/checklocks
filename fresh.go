@@ -472,7 +472,7 @@ func (pc *passContext) escapesOf(v ssa.Value, field int, guarded bool, forExport
 	escape := func(inst ssa.Instruction) {
 		g := guarded
 		if !g && field != allFields {
-			if p, ok := types.Unalias(v.Type()).Underlying().(*types.Pointer); ok {
+			if p, ok := coreUnderlying(v.Type()).(*types.Pointer); ok {
 				g = pc.containsGuarded(p.Elem())
 			}
 		}
@@ -502,7 +502,7 @@ func (pc *passContext) escapesOf(v ssa.Value, field int, guarded bool, forExport
 			out = append(out, pc.escapesOf(x, field, guarded, forExport, unpublished, seen)...)
 		case *ssa.Convert:
 			g := guarded
-			if p, ok := types.Unalias(x.X.Type()).Underlying().(*types.Pointer); ok && field != allFields {
+			if p, ok := coreUnderlying(x.X.Type()).(*types.Pointer); ok && field != allFields {
 				g = g || pc.containsGuarded(p.Elem())
 			}
 			out = append(out, pc.escapesOf(x, field, g, forExport, unpublished, seen)...)
@@ -808,7 +808,9 @@ func (pc *passContext) computePublishes(fn *ssa.Function) bool {
 		if hasIndex(ff.Publishes, i) {
 			continue
 		}
-		if b, isBasic := types.Unalias(param.Type()).Underlying().(*types.Basic); !isPointerLike(param.Type()) && !(isBasic && (b.Kind() == types.UnsafePointer || b.Info()&types.IsInteger != 0)) {
+		b, isBasic := types.Unalias(param.Type()).Underlying().(*types.Basic)
+		isHandle := isBasic && (b.Kind() == types.UnsafePointer || b.Info()&types.IsInteger != 0)
+		if !isPointerLike(param.Type()) && !isHandle {
 			continue
 		}
 		_, isStruct := resolveStruct(param.Type())
@@ -898,45 +900,18 @@ func (pc *passContext) checkFreshReturns(fn *ssa.Function) {
 	if !pc.pass.ImportObjectFact(obj, &ff) || !ff.ReturnsFresh {
 		return
 	}
-	pc.freshReturns(fn, true)
-}
-
-// freshReturns reports whether every non-nil result of fn is an unpublished object, and
-// whether any result is non-nil. With report set it also reports each Return that fails.
-// Without it, neither a parameter nor the result of a call that takes unpublished parameters is a root.
-func (pc *passContext) freshReturns(fn *ssa.Function, report bool) (ok, someNonNil bool) {
-	ok = true
 	fs := pc.computeFresh(fn, nil)
-	if !report {
-		for root := range fs.roots {
-			if _, isParam := root.(*ssa.Parameter); isParam {
-				delete(fs.roots, root)
-			} else if call, isCall := root.(*ssa.Call); isCall && pc.takesFreshParams(call.Common()) {
-				delete(fs.roots, root)
-			}
-		}
-	}
 	// A parent's lock does not protect what is reachable through it after the return.
 	for root := range fs.roots {
-		es := pc.escapesOf(root, allFields, false, true /* forExport */, nil, make(map[ssa.Value]bool))
-		if !report {
-			// A field address that escapes may lead back to the object.
-			for i := range es {
-				es[i].field = allFields
-			}
-		}
-		fs.escapes[root] = es
+		fs.escapes[root] = pc.escapesOf(root, allFields, false, true /* forExport */, nil, make(map[ssa.Value]bool))
 	}
 	multi := fn.Signature.Results().Len() > 1
 	notFresh := func(ret *ssa.Return) {
-		ok = false
-		if report {
-			pc.maybeFail(ret.Pos(), "%s returns an object that is not fresh, but is declared to: it is either not allocated here nor from a constructor declaring one, or it is published before the return", fn.Name())
-		}
+		pc.maybeFail(ret.Pos(), "%s returns an object that is not fresh, but is declared to: it is either not allocated here nor from a constructor declaring one, or it is published before the return", fn.Name())
 	}
 	for _, b := range fn.Blocks {
-		ret, isRet := b.Instrs[len(b.Instrs)-1].(*ssa.Return)
-		if !isRet {
+		ret, ok := b.Instrs[len(b.Instrs)-1].(*ssa.Return)
+		if !ok {
 			continue
 		}
 		for i, res := range ret.Results {
@@ -946,22 +921,18 @@ func (pc *passContext) freshReturns(fn *ssa.Function, report bool) (ok, someNonN
 			if !isPointerLike(res.Type()) || multi && isErrorType(fn.Signature.Results().At(i).Type()) {
 				// The object may not leave through a result the caller does not track.
 				if multi && fs.roots[unindexedRoot(res)] {
-					ok = false
-					if report {
-						pc.maybeFail(ret.Pos(), "%s returns its fresh object through a result that is not checked; return it only as a pointer", fn.Name())
-					}
+					pc.maybeFail(ret.Pos(), "%s returns its fresh object through a result that is not checked; return it only as a pointer", fn.Name())
 				}
 				continue
 			}
 			// There is no object behind a nil.
-			if c, isConst := res.(*ssa.Const); isConst && c.IsNil() {
+			if c, ok := res.(*ssa.Const); ok && c.IsNil() {
 				continue
 			}
-			someNonNil = true
 			// A caller cannot tie a result to the argument it came from.
 			if multi {
 				root, _ := freshRootOf(res)
-				if _, isParam := root.(*ssa.Parameter); isParam {
+				if _, ok := root.(*ssa.Parameter); ok {
 					notFresh(ret)
 					continue
 				}
@@ -972,29 +943,16 @@ func (pc *passContext) freshReturns(fn *ssa.Function, report bool) (ok, someNonN
 			notFresh(ret)
 		}
 	}
-	return ok, someNonNil
 }
 
-// takesFreshParams reports whether a call's static callee declares unpublished parameters,
-// in which case its result may be one of the arguments.
-func (pc *passContext) takesFreshParams(common *ssa.CallCommon) bool {
-	callee := common.StaticCallee()
-	if callee == nil {
-		return false
-	}
-	obj := funcObject(callee)
-	if obj == nil {
-		return false
-	}
-	var ff freshFacts
-	return pc.pass.ImportObjectFact(obj, &ff) && len(ff.FreshParams) > 0
-}
-
-// deriveReturnsFresh gives an undeclared single-result function ReturnsFresh when every
-// non-nil result is an object it built, and reports whether it did.
+// deriveReturnsFresh gives an undeclared function that returns only a new object it has just
+// filled in ReturnsFresh, and reports whether it did.
 func (pc *passContext) deriveReturnsFresh(fn *ssa.Function) bool {
 	obj := funcObject(fn)
-	if obj == nil || fn.Blocks == nil || fn.Signature.Results().Len() != 1 || !isPointerLike(fn.Signature.Results().At(0).Type()) {
+	if obj == nil || fn.Blocks == nil || fn.Signature.Results().Len() != 1 {
+		return false
+	}
+	if _, isPtr := coreUnderlying(fn.Signature.Results().At(0).Type()).(*types.Pointer); !isPtr {
 		return false
 	}
 	var ff freshFacts
@@ -1002,11 +960,85 @@ func (pc *passContext) deriveReturnsFresh(fn *ssa.Function) bool {
 	if ff.ReturnsFresh {
 		return false
 	}
-	if ok, someNonNil := pc.freshReturns(fn, false); !ok || !someNonNil {
+	someNonNil := false
+	for _, b := range fn.Blocks {
+		ret, isRet := b.Instrs[len(b.Instrs)-1].(*ssa.Return)
+		if !isRet {
+			continue
+		}
+		res := ret.Results[0]
+		if c, isConst := res.(*ssa.Const); isConst && c.IsNil() {
+			continue
+		}
+		if !pc.derivationRoot(res) || !onlyFilledIn(res, true) {
+			return false
+		}
+		someNonNil = true
+	}
+	if !someNonNil {
 		return false
 	}
 	ff.ReturnsFresh = true
 	pc.pass.ExportObjectFact(obj, &ff)
+	return true
+}
+
+// derivationRoot reports whether v is an allocation, or the result of a function that returns
+// an unpublished object and takes no unpublished parameter, so its result is not one of them.
+func (pc *passContext) derivationRoot(v ssa.Value) bool {
+	switch x := v.(type) {
+	case *ssa.Alloc:
+		return true
+	case *ssa.Call:
+		callee := x.Common().StaticCallee()
+		if callee == nil {
+			return false
+		}
+		obj := funcObject(callee)
+		var ff freshFacts
+		return obj != nil && pc.pass.ImportObjectFact(obj, &ff) && ff.ReturnsFresh && len(ff.FreshParams) == 0
+	}
+	return false
+}
+
+// onlyFilledIn reports whether v, and every field or array element address taken from it, is
+// only stored into, loaded through or compared. v itself may also be returned.
+func onlyFilledIn(v ssa.Value, top bool) bool {
+	refs := v.Referrers()
+	if refs == nil {
+		return true
+	}
+	for _, ref := range *refs {
+		switch x := ref.(type) {
+		case *ssa.FieldAddr:
+			if !onlyFilledIn(x, false) {
+				return false
+			}
+		case *ssa.IndexAddr:
+			if !isArrayPointer(x.X.Type()) || !onlyFilledIn(x, false) {
+				return false
+			}
+		case *ssa.Store:
+			if x.Addr != v || x.Val == v {
+				return false
+			}
+		case *ssa.UnOp:
+			if x.Op != token.MUL {
+				return false
+			}
+		case *ssa.BinOp:
+			if x.Op != token.EQL && x.Op != token.NEQ {
+				return false
+			}
+		case *ssa.Return:
+			if !top {
+				return false
+			}
+		case *ssa.DebugRef:
+		default:
+			return false
+		}
+	}
 	return true
 }
 

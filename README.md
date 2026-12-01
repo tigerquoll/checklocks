@@ -634,11 +634,11 @@ function with several results may not return one of its parameters, even a
 before this, and no multi-result constructor in this repository relies on that
 older meaning.
 
-The annotation is optional for a function with one result. An unannotated function
-with one pointer result (an interface, map, slice, channel or function result is
-not derived), whose every non-nil result is an object it built or got from such a
-function, is treated as returning a fresh object, in this package and for callers
-in other packages. The annotation remains a declaration, and it is checked. A result that is, or comes through a call that takes, a
+The annotation is optional for a function with one pointer result. An unannotated
+function that only fills in a new object, or one from another such function, and
+returns it, is treated as returning a fresh object, in this package and for callers
+in other packages. The annotation remains a declaration, and it is checked. A
+result that is, or comes through a call that takes, a
 `+checklocksfresh` parameter is not derived, since a caller cannot tell it from the
 argument.
 
@@ -723,9 +723,10 @@ freshness.
     constructor.
 *   A caller trusts an annotation that fails its check, and an unannotated function
     that returns the result of such a call is derived as returning a fresh object.
-*   A constructor that publishes a field address is not derived. For an annotated
-    constructor, or code in one function, a container recovered from a field
-    address is not seen.
+*   A constructor that calls anything on its object, converts it, or hands out any
+    part of it is not derived, so its callers keep their reports. An annotated
+    constructor, or code in one function, still treats a field address as
+    publishing only that field.
 
 ### Derived exclusions
 
