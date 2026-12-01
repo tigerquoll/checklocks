@@ -652,8 +652,8 @@ code that can run after that point.
 | captured by a closure or a `go` statement | published |
 | passed to a parameter the callee publishes | published |
 | passed to a function nothing is known about | published |
-| stored into a **lock-guarded** field of an object that is not itself unpublished | **not** published by that store, for the rest of the function (see Limits) |
-| stored into a lock-guarded field of an object this function built, or of a `+checklocksfresh` parameter | published |
+| stored into a **lock-guarded** field, when the container is a parameter (not `+checklocksfresh`), a global or a captured variable, reached through fields or elements of an array it contains, and the field's guard resolves in this package | **not** published by that store, for the rest of the function (see Limits) |
+| stored into a lock-guarded field of any other container: one this function built, or reached through a local variable, a loaded pointer field, a slice element, a call result, a channel receive, a type assertion, a map lookup, a literal, a merge of values or a parameter a closure captures | published, even when the container is never shared |
 | passed to a function that returns it (`func id(t *T) *T { return t }`) | published |
 | compared with `==` or `!=` (against an interface value, the conversion publishes it) | not published |
 | `go f(x)` where `f` declares `x` `+checklocksfresh` | reported if `x` is published before or after the `go` statement |
@@ -684,6 +684,9 @@ freshness.
 
 #### Limits
 
+*   For a store into a guarded field, the analysis keeps an object unpublished only
+    when it can show the container is shared memory the lock protects; any other
+    container counts as published.
 *   A call site the analysis cannot see cannot be checked: an interface dispatch,
     or a caller in a package outside the run. That is the boundary every
     annotation in this tool has.
@@ -693,8 +696,18 @@ freshness.
     answer.
 *   A variable captured by a closure is address-taken, and freshness is lost for
     the whole function rather than from the capture onwards.
-*   A store into a lock-guarded field keeps the object fresh after the lock is
-    released, for the rest of the function.
+*   A store into a lock-guarded field of a parameter (not fresh), a global or a
+    captured variable, reached through fields or array elements, keeps the object
+    fresh after the lock is released, for the rest of the function.
+*   A locally built object stored from inside a range-over-func body or a deferred
+    closure is still treated as protected, a known gap to be fixed separately.
+*   A store into a slice element, map entry or pointee held in a guarded field
+    (`c.items[i] = t`, `c.m[k] = t`, `*c.pp = t`) counts as a store into that field
+    and protects the object, although that memory can be reached without the lock.
+    The loop variable of a range-over-func loop counts as a parameter here.
+*   An element loaded from a global array of pointers (`shards[i].p = t`) is not a
+    global container, and a guard that is an unexported lock of another package
+    does not resolve under `go vet`: both stores publish.
 *   A `+checklocksreturnsfresh` method that returns its `+checklocksfresh` receiver
     gives the caller a second root: after `u := t.with()`, publishing `t` does not
     end `u`'s freshness.

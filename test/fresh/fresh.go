@@ -23,6 +23,8 @@ import (
 	"fmt"
 	"sync"
 	"unsafe"
+
+	"github.com/tigerquoll/checklocks/test/crosspkg"
 )
 
 // classLock is a lock that carries something of its own, so that a constructor has a reason
@@ -1509,4 +1511,573 @@ func tpPub[P ~*[2]t4E]() {
 func tpUse() {
 	tpLocal[*[2]t4E]()
 	tpPub[*[2]t4E]()
+}
+
+type sC struct{ slots []t4Slot }
+
+type pC struct{ s *t4Slot }
+
+type t4Link struct {
+	mu   sync.Mutex
+	next *t4Link
+	p    *gT // +checklocks:mu
+}
+
+type srv struct {
+	mu sync.Mutex
+	p  *gT // +checklocks:mu
+}
+
+func (s *srv) run() {}
+
+var (
+	globalSC    *sC
+	globalSlots []t4Slot
+	globalPC    *pC
+	globalSlot  *t4Slot
+	globalSlot2 *t4Slot
+	globalLink  *t4Link
+)
+
+func sliceSlot() {
+	t := &gT{}
+	c := &sC{slots: make([]t4Slot, 1)}
+	sl := &c.slots[0]
+	sl.mu.Lock()
+	sl.p = t
+	sl.mu.Unlock()
+	globalSC = c
+	t.v = 1 // +checklocksfail=invalid field access
+}
+
+func localMake() {
+	t := &gT{}
+	s := make([]t4Slot, 1)
+	sl := &s[0]
+	sl.mu.Lock()
+	sl.p = t
+	sl.mu.Unlock()
+	globalSlots = s
+	t.v = 1 // +checklocksfail=invalid field access
+}
+
+func loadSlot() {
+	t := &gT{}
+	c := &pC{s: &t4Slot{}}
+	c.s.mu.Lock()
+	c.s.p = t
+	c.s.mu.Unlock()
+	globalPC = c
+	t.v = 1 // +checklocksfail=invalid field access
+}
+
+func phiCont(b bool) {
+	t := &gT{}
+	var c *t4Slot
+	if b {
+		c = &t4Slot{}
+	} else {
+		c = &t4Slot{}
+	}
+	c.mu.Lock()
+	c.p = t
+	c.mu.Unlock()
+	globalSlot = c
+	t.v = 1 // +checklocksfail=invalid field access
+}
+
+func capFresh() {
+	t := &gT{}
+	c := &t4Slot{}
+	f := func() { _ = c }
+	c.mu.Lock()
+	c.p = t
+	c.mu.Unlock()
+	globalSlot = c
+	f()
+	t.v = 1 // +checklocksfail=invalid field access
+}
+
+func selfPhiFresh() {
+	t := &gT{}
+	c := &t4Link{}
+	for c.next != nil {
+		c = c.next
+	}
+	c.mu.Lock()
+	c.p = t
+	c.mu.Unlock()
+	globalLink = c
+	t.v = 1 // +checklocksfail=invalid field access
+}
+
+// Vet cannot resolve the unexported guard of P, so the store is never checked and protects nothing.
+func unavailGuard(h *crosspkg.BarSlot) {
+	t := &crosspkg.PtrGuarded{}
+	h.P = t
+	t.Value = 1 // +checklocksfail=invalid field access
+}
+
+func pubContGlobal() {
+	t := &gT{}
+	globalSlot.mu.Lock()
+	globalSlot.p = t
+	globalSlot.mu.Unlock()
+	t.v = 1
+}
+
+func pubContParam(c *t4Slot) {
+	t := &gT{}
+	c.mu.Lock()
+	c.p = t
+	c.mu.Unlock()
+	t.v = 1
+}
+
+// Reported: the container comes from a merge of values, which this rule does not trust.
+func phiPub(b bool) {
+	t := &gT{}
+	var c *t4Slot
+	if b {
+		c = globalSlot
+	} else {
+		c = globalSlot2
+	}
+	c.mu.Lock()
+	c.p = t
+	c.mu.Unlock()
+	t.v = 1 // +checklocksfail=invalid field access
+}
+
+// Reported: the container comes from a parameter captured by a closure, which this rule does not trust.
+func capCont(c *t4Slot) {
+	t := &gT{}
+	f := func() { _ = c }
+	c.mu.Lock()
+	c.p = t
+	t.v = 1 // +checklocksfail=invalid field access
+	c.mu.Unlock()
+	f()
+}
+
+// Reported: the container comes from a parameter captured by a closure, which this rule does not trust.
+// +checklocksfresh:t
+func (s *srv) add(t *gT) {
+	go func() { s.run() }()
+	s.mu.Lock()
+	s.p = t
+	s.mu.Unlock()
+	t.v = 1 // +checklocksfail=invalid field access
+}
+
+// Reported: the container comes from a merge of values, which this rule does not trust.
+func selfPhi(c *t4Link) {
+	t := &gT{}
+	for c.next != nil {
+		c = c.next
+	}
+	c.mu.Lock()
+	c.p = t
+	c.mu.Unlock()
+	t.v = 1 // +checklocksfail=invalid field access
+}
+
+type slotHolder struct{ c *t4Slot }
+
+type worker struct{ srv *srv }
+
+type slotReg struct {
+	mu sync.Mutex
+	m  map[int]*t4Slot // +checklocks:mu
+}
+
+var globalSlotMap map[int]*t4Slot
+
+func (r *slotReg) get(id int) *t4Slot {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.m[id]
+}
+
+func nonConstMake(n int) {
+	t := &gT{}
+	s := make([]t4Slot, n)
+	sl := &s[0]
+	sl.mu.Lock()
+	sl.p = t
+	sl.mu.Unlock()
+	globalSlots = s
+	t.v = 1 // +checklocksfail=invalid field access
+}
+
+func ptrSlice(n int) {
+	t := &gT{}
+	s := make([]*t4Slot, n)
+	s[0] = &t4Slot{}
+	sl := s[0]
+	sl.mu.Lock()
+	sl.p = t
+	sl.mu.Unlock()
+	globalSlot = s[0]
+	t.v = 1 // +checklocksfail=invalid field access
+}
+
+func localMap() {
+	t := &gT{}
+	m := map[int]*t4Slot{0: {}}
+	c := m[0]
+	c.mu.Lock()
+	c.p = t
+	c.mu.Unlock()
+	globalSlotMap = m
+	t.v = 1 // +checklocksfail=invalid field access
+}
+
+func closureCell() {
+	t := &gT{}
+	var c *t4Slot
+	func() { c = &t4Slot{} }()
+	c.mu.Lock()
+	c.p = t
+	c.mu.Unlock()
+	globalSlot = c
+	t.v = 1 // +checklocksfail=invalid field access
+}
+
+type valueRecv struct{ s *t4Slot }
+
+// Reported: the container comes from a loaded pointer field, which this rule does not trust.
+func (v valueRecv) fill() {
+	t := &gT{}
+	v.s.mu.Lock()
+	v.s.p = t
+	v.s.mu.Unlock()
+	t.v = 1 // +checklocksfail=invalid field access
+}
+
+// Reported: the container comes from a loaded pointer field, which this rule does not trust.
+func structParam(h slotHolder) {
+	t := &gT{}
+	hp := &h
+	hp.c.mu.Lock()
+	hp.c.p = t
+	hp.c.mu.Unlock()
+	t.v = 1 // +checklocksfail=invalid field access
+}
+
+// Reported: the container comes from a loaded pointer field, which this rule does not trust.
+func backPtr(p *srv) {
+	t := &gT{}
+	w := &worker{srv: p}
+	w.srv.mu.Lock()
+	w.srv.p = t
+	w.srv.mu.Unlock()
+	t.v = 1 // +checklocksfail=invalid field access
+}
+
+// Reported: the container comes from a loaded pointer field, which this rule does not trust.
+func localHolder(p *t4Slot) {
+	t := &gT{}
+	h := slotHolder{c: p}
+	h.c.mu.Lock()
+	h.c.p = t
+	h.c.mu.Unlock()
+	t.v = 1 // +checklocksfail=invalid field access
+}
+
+// Reported: the container comes from a local variable, which this rule does not trust.
+func localArrParam(p *t4Slot) {
+	t := &gT{}
+	var arr [2]*t4Slot
+	arr[0] = p
+	a := arr[0]
+	a.mu.Lock()
+	a.p = t
+	a.mu.Unlock()
+	t.v = 1 // +checklocksfail=invalid field access
+}
+
+// Reported: the container comes from a range value, which this rule does not trust.
+func rangeParamMap(m map[int]*t4Slot) {
+	t := &gT{}
+	for _, c := range m {
+		c.mu.Lock()
+		c.p = t
+		t.v = 1 // +checklocksfail=invalid field access
+		c.mu.Unlock()
+	}
+}
+
+// Reported: the container comes from a call result, which this rule does not trust.
+func getter(r *slotReg) {
+	t := &gT{}
+	c := r.get(0)
+	c.mu.Lock()
+	c.p = t
+	t.v = 1 // +checklocksfail=invalid field access
+	c.mu.Unlock()
+}
+
+func (s *srv) goStore() {
+	go func() {
+		t := &gT{}
+		s.mu.Lock()
+		s.p = t
+		s.mu.Unlock()
+		t.v = 1
+	}()
+}
+
+type slotHolder2 struct{ c, d *t4Slot }
+
+var globalPtrSlots []*t4Slot
+
+func fillSlot(pp **t4Slot) bool { *pp = globalSlot; return true }
+
+// Reported: the container comes from a merge of values, which this rule does not trust.
+func nilFind(cs []*t4Slot) {
+	t := &gT{}
+	var c *t4Slot
+	for _, x := range cs {
+		if x != nil {
+			c = x
+			break
+		}
+	}
+	if c == nil {
+		return
+	}
+	c.mu.Lock()
+	c.p = t
+	c.mu.Unlock()
+	t.v = 1 // +checklocksfail=invalid field access
+}
+
+// Reported: the container comes from a channel receive, which this rule does not trust.
+func chanRecv(ch chan *t4Slot) {
+	t := &gT{}
+	c := <-ch
+	c.mu.Lock()
+	c.p = t
+	c.mu.Unlock()
+	t.v = 1 // +checklocksfail=invalid field access
+}
+
+// Reported: the container comes from a channel receive, which this rule does not trust.
+func chanRange(ch chan *t4Slot) {
+	for c := range ch {
+		t := &gT{}
+		c.mu.Lock()
+		c.p = t
+		c.mu.Unlock()
+		t.v = 1 // +checklocksfail=invalid field access
+	}
+}
+
+// Reported: the container comes from a select value, which this rule does not trust.
+func selectRecv(ch, ch2 chan *t4Slot) {
+	select {
+	case c := <-ch:
+		t := &gT{}
+		c.mu.Lock()
+		c.p = t
+		c.mu.Unlock()
+		t.v = 1 // +checklocksfail=invalid field access
+	case c := <-ch2:
+		t := &gT{}
+		c.mu.Lock()
+		c.p = t
+		c.mu.Unlock()
+		t.v = 1 // +checklocksfail=invalid field access
+	}
+}
+
+// Reported: the container comes from a local variable, which this rule does not trust.
+func outParam() {
+	t := &gT{}
+	var c *t4Slot
+	if !fillSlot(&c) {
+		return
+	}
+	c.mu.Lock()
+	c.p = t
+	c.mu.Unlock()
+	t.v = 1 // +checklocksfail=invalid field access
+}
+
+// Reported: the container comes from a slice element, which this rule does not trust.
+func sliceLit(a, b *t4Slot) {
+	t := &gT{}
+	for _, c := range []*t4Slot{a, b} {
+		c.mu.Lock()
+		c.p = t
+		c.mu.Unlock()
+	}
+	t.v = 1 // +checklocksfail=invalid field access
+}
+
+// Reported: the container comes from a map lookup, which this rule does not trust.
+func mapLit(a *t4Slot) {
+	t := &gT{}
+	m := map[string]*t4Slot{"a": a}
+	c := m["a"]
+	c.mu.Lock()
+	c.p = t
+	c.mu.Unlock()
+	t.v = 1 // +checklocksfail=invalid field access
+}
+
+// Reported: the container comes from a range value, which this rule does not trust.
+func rangeMapLit(a *t4Slot) {
+	t := &gT{}
+	for _, c := range map[string]*t4Slot{"a": a} {
+		c.mu.Lock()
+		c.p = t
+		c.mu.Unlock()
+	}
+	t.v = 1 // +checklocksfail=invalid field access
+}
+
+// Reported: the container comes from a slice element, which this rule does not trust.
+func slicedArr(a, b *t4Slot) {
+	t := &gT{}
+	arr := [2]*t4Slot{a, b}
+	for _, c := range arr[:] {
+		c.mu.Lock()
+		c.p = t
+		c.mu.Unlock()
+	}
+	t.v = 1 // +checklocksfail=invalid field access
+}
+
+// Reported: the container comes from a type assertion, which this rule does not trust.
+func boxed(p *t4Slot) {
+	t := &gT{}
+	var x any = p
+	c := x.(*t4Slot)
+	c.mu.Lock()
+	c.p = t
+	c.mu.Unlock()
+	t.v = 1 // +checklocksfail=invalid field access
+}
+
+// Reported: the container comes from a loaded pointer field, which this rule does not trust.
+func holderLit(p *t4Slot) {
+	t := &gT{}
+	h := slotHolder2{c: p, d: &t4Slot{}}
+	h.c.mu.Lock()
+	h.c.p = t
+	h.c.mu.Unlock()
+	t.v = 1 // +checklocksfail=invalid field access
+}
+
+// Reported: the container comes from a loaded pointer field, which this rule does not trust.
+func partialLit(p, q *t4Slot) {
+	t := &gT{}
+	h := slotHolder2{c: p}
+	h.d = q
+	h.d.mu.Lock()
+	h.d.p = t
+	h.d.mu.Unlock()
+	t.v = 1 // +checklocksfail=invalid field access
+}
+
+// Reported: the container comes from a loaded pointer field, which this rule does not trust.
+func fieldSlotShared(p *t4Slot) {
+	t := &gT{}
+	var h slotHolder2
+	h.c = &t4Slot{}
+	h.d = p
+	h.d.mu.Lock()
+	h.d.p = t
+	h.d.mu.Unlock()
+	t.v = 1 // +checklocksfail=invalid field access
+}
+
+func mixedPhi(b bool, p *t4Slot) {
+	t := &gT{}
+	var c *t4Slot
+	if b {
+		c = p
+	} else {
+		c = &t4Slot{}
+	}
+	c.mu.Lock()
+	c.p = t
+	c.mu.Unlock()
+	globalSlot = c
+	t.v = 1 // +checklocksfail=invalid field access
+}
+
+func fieldSlot(p *t4Slot) {
+	t := &gT{}
+	var h slotHolder2
+	h.c = &t4Slot{}
+	h.d = p
+	h.c.mu.Lock()
+	h.c.p = t
+	h.c.mu.Unlock()
+	globalSlot = h.c
+	t.v = 1 // +checklocksfail=invalid field access
+}
+
+func sliceElemFresh(p *t4Slot) {
+	t := &gT{}
+	s := []*t4Slot{p}
+	s[0] = &t4Slot{}
+	c := s[0]
+	c.mu.Lock()
+	c.p = t
+	c.mu.Unlock()
+	globalPtrSlots = s
+	t.v = 1 // +checklocksfail=invalid field access
+}
+
+func nestedArrParam(h *t4AC) {
+	t := &gT{}
+	sl := &h.arr[0]
+	sl.mu.Lock()
+	sl.p = t
+	sl.mu.Unlock()
+	t.v = 1
+}
+
+// Reported: the container comes from a loaded pointer field, which this rule does not trust.
+func loadedFieldParam(h *t4Link) {
+	t := &gT{}
+	h.next.mu.Lock()
+	h.next.p = t
+	h.next.mu.Unlock()
+	t.v = 1 // +checklocksfail=invalid field access
+}
+
+var globalSlotVal t4Slot
+
+func globalStructVar() {
+	t := &gT{}
+	globalSlotVal.mu.Lock()
+	globalSlotVal.p = t
+	globalSlotVal.mu.Unlock()
+	t.v = 1
+}
+
+func capturedStructVar() {
+	var c t4Slot
+	func() {
+		t := &gT{}
+		c.mu.Lock()
+		c.p = t
+		c.mu.Unlock()
+		t.v = 1
+	}()
+}
+
+// Reported: the container comes from a slice element, which this rule does not trust.
+func sliceElemParam(s []t4Slot) {
+	t := &gT{}
+	sl := &s[0]
+	sl.mu.Lock()
+	sl.p = t
+	sl.mu.Unlock()
+	t.v = 1 // +checklocksfail=invalid field access
 }

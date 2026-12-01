@@ -21,6 +21,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -236,6 +237,13 @@ var analyzerCases = []struct {
 	},
 }
 
+// standaloneOnly lists, per case, the lines only the standalone run reports. It loads
+// test/crosspkg from source, so the unexported guard barMu resolves there and vet cannot.
+var standaloneOnly = map[string][]string{
+	"checklocks": {"test/globals.go:256:11"},
+	"fresh":      {"test/fresh/fresh.go:1617:4", "test/fresh/fresh.go:1618:14"},
+}
+
 // allEnabledArgs derives the command line of a case's all-analyzers run. The
 // flags that switch an analyzer off go, lockgap's opt-in comes on, and the mode
 // flags stay: those are what the corpus is written against.
@@ -348,17 +356,19 @@ func TestAnalyzerStandalone(t *testing.T) {
 			out, err := exec.Command(bin, append(extra, tcArgs...)...).CombinedOutput()
 			s := strings.TrimSpace(string(out))
 			wantCode := 0
-			if name == "checklocks" {
-				// Standalone loads crosspkg from source, so the unexported guard barMu resolves here; vet cannot.
+			if allowed := standaloneOnly[name]; len(allowed) > 0 {
 				wantCode = 3
 				var kept []string
-				for _, line := range strings.Split(s, "\n") {
-					if !strings.Contains(line, "test/globals.go:256:11") {
-						kept = append(kept, line)
+				lines := strings.Split(s, "\n")
+				for _, a := range allowed {
+					if n := strings.Count(s, a+":"); n != 1 {
+						t.Errorf("want %s exactly once, got %d:\n%s", a, n, s)
 					}
 				}
-				if n := len(strings.Split(s, "\n")) - len(kept); n != 1 {
-					t.Errorf("want exactly one barMu line, got %d:\n%s", n, s)
+				for _, line := range lines {
+					if !slices.ContainsFunc(allowed, func(a string) bool { return strings.Contains(line, a+":") }) {
+						kept = append(kept, line)
+					}
 				}
 				s = strings.TrimSpace(strings.Join(kept, "\n"))
 			}

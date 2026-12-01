@@ -612,12 +612,9 @@ func (pc *passContext) containsGuarded(t types.Type) bool {
 	return walk(t)
 }
 
-// protectedPublication reports whether a value put into dst stays unreachable while the lock
-// is held; nothing ends it at the release.
-//
-// The container's field has to be lock guarded. The lock is then held here, because the
-// write to that field is itself checked and would be reported on this very line if it were
-// not, so nothing can traverse the container to reach what was put in it.
+// protectedPublication reports whether a store into dst leaves the value unpublished for the
+// rest of the function. That holds only for a container that is shared memory the lock
+// protects, and whose field guard resolves here: see sharedContainer.
 func (pc *passContext) protectedPublication(inst ssa.Instruction, dst ssa.Value, unpublished *freshState) bool {
 	fa, ok := dstFieldAddr(dst)
 	if !ok {
@@ -629,13 +626,65 @@ func (pc *passContext) protectedPublication(inst ssa.Instruction, dst ssa.Value,
 	if unpublished != nil && unpublished.roots[root] {
 		return false
 	}
+	if !sharedContainer(fa.X) {
+		return false
+	}
 	fieldObj, ok := findField(fa.X.Type(), fa.Field)
 	if !ok {
 		return false
 	}
 	var lgf lockGuardFacts
 	pc.importLockGuardFacts(fieldObj, &lgf)
-	return len(lgf.GuardedBy) > 0
+	for _, guard := range lgf.GuardedBy {
+		// Vet cannot resolve an unexported guard of another package, so such a store is unchecked.
+		switch g := guard.(type) {
+		case *fieldGuard:
+			return true
+		case *globalGuard:
+			if !g.resolveCommon(pc, nil).unavailable {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// sharedContainer reports whether v leads, through fields and array elements only, to a
+// parameter, a global or a captured variable, or to a load through a global or captured pointer.
+func sharedContainer(v ssa.Value) bool {
+	for {
+		switch x := v.(type) {
+		case *ssa.FieldAddr:
+			v = x.X
+		case *ssa.Field:
+			v = x.X
+		case *ssa.ChangeType:
+			v = x.X
+		case *ssa.IndexAddr:
+			if !isArrayPointer(x.X.Type()) {
+				return false
+			}
+			v = x.X
+		case *ssa.Index:
+			if _, ok := coreUnderlying(x.X.Type()).(*types.Array); !ok {
+				return false
+			}
+			v = x.X
+		case *ssa.Parameter, *ssa.Global, *ssa.FreeVar:
+			return true
+		case *ssa.UnOp:
+			if x.Op != token.MUL {
+				return false
+			}
+			switch x.X.(type) {
+			case *ssa.Global, *ssa.FreeVar:
+				return true
+			}
+			return false
+		default:
+			return false
+		}
+	}
 }
 
 // dstFieldAddr unwraps a store or map destination to the field it names.

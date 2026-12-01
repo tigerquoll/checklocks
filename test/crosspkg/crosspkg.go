@@ -42,6 +42,12 @@ var (
 	Bar int
 )
 
+// BarSlot keeps a pointer in a field whose guard other packages cannot resolve.
+type BarSlot struct {
+	// +checklocks:barMu
+	P *PtrGuarded
+}
+
 // CallBar requires that barMu is not held.
 //
 // +checklocksexclude:barMu
