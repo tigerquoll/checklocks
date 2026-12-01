@@ -493,8 +493,8 @@ func (pc *passContext) escapesOf(v ssa.Value, field int, guarded bool, forExport
 	for _, ref := range *refs {
 		switch x := ref.(type) {
 		case *ssa.FieldAddr:
-			// A pointer into the object. Where it goes publishes that field, not
-			// the object: there is no way back from a field to its container.
+			// A pointer into the object. Where it goes publishes that field, not the object,
+			// unless it is turned into a number (see Convert).
 			f := field
 			if f == allFields {
 				f = x.Field
