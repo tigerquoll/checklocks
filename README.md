@@ -624,10 +624,10 @@ have been published on the way to the `return`.
 A literal `nil` result passes. On a function with several results the annotation
 covers every result that is a reference and not an `error`, and a caller sees them
 as one object: publishing any of them ends the freshness of all, and when two or
-more results are references, so does publishing any part of one. Only the
-predeclared `error` type is exempt; a concrete error type is checked like any other
-result. Error results are not checked, but an error made from the object publishes
-it. On a function with several results, the object may leave only as a pointer
+more results are references, so does publishing any part of one. Error results are
+not checked, but an error made from the object publishes it. Only the predeclared
+`error` type is exempt; a concrete error type is checked like any other result.
+On a function with several results, the object may leave only as a pointer
 result: a result converted to a number or to `unsafe.Pointer` is reported. A
 function with several results may not return one of its parameters, even a
 `+checklocksfresh` one. An `(T, error)` constructor was reported at every return

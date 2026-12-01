@@ -1294,3 +1294,20 @@ func keepP(p *gT) (*gT, error) {
 func inField(p *gOM) (*gIn, error) {
 	return &p.in, nil // +checklocksfail=returns an object that is not fresh
 }
+
+type gA struct {
+	mu  sync.Mutex
+	arr [2]int // +checklocks:mu
+}
+
+// +checklocksreturnsfresh
+func newIA() (*gA, uintptr) {
+	a := &gA{}
+	return a, uintptr(unsafe.Pointer(&a.arr[0])) // +checklocksfail=returns its fresh object through a result that is not checked
+}
+
+// +checklocksreturnsfresh
+func newIAP() (*gA, unsafe.Pointer) {
+	a := &gA{}
+	return a, unsafe.Pointer(&a.arr[0]) // +checklocksfail=returns its fresh object through a result that is not checked
+}

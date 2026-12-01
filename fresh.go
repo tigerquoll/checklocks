@@ -800,11 +800,12 @@ func (pc *passContext) checkFreshReturns(fn *ssa.Function) {
 			continue
 		}
 		for i, res := range ret.Results {
-			// An error result carries no object unless one is made into it, which
-			// the escape rules already see.
+			// A result that is not a reference, or is an error on a function with several
+			// results, is not checked: an error carries no object unless one is made into it,
+			// which the escape rules already see.
 			if !isPointerLike(res.Type()) || multi && isErrorType(fn.Signature.Results().At(i).Type()) {
 				// The object may not leave through a result the caller does not track.
-				if root, _ := freshRootOf(res); multi && fs.roots[root] {
+				if multi && fs.roots[unindexedRoot(res)] {
 					pc.maybeFail(ret.Pos(), "%s returns its fresh object through a result that is not checked; return it only as a pointer", fn.Name())
 				}
 				continue
@@ -814,7 +815,8 @@ func (pc *passContext) checkFreshReturns(fn *ssa.Function) {
 				continue
 			}
 			// A caller cannot tie a result to the argument it came from.
-			if root, _ := freshRootOf(res); multi {
+			if multi {
+				root, _ := freshRootOf(res)
 				if _, ok := root.(*ssa.Parameter); ok {
 					notFresh(ret)
 					continue
@@ -825,6 +827,19 @@ func (pc *passContext) checkFreshReturns(fn *ssa.Function) {
 			}
 			notFresh(ret)
 		}
+	}
+}
+
+// unindexedRoot is freshRootOf that also steps through an element address, so a pointer
+// into an array field of an object resolves to the object.
+func unindexedRoot(v ssa.Value) ssa.Value {
+	for {
+		root, _ := freshRootOf(v)
+		ia, ok := root.(*ssa.IndexAddr)
+		if !ok {
+			return root
+		}
+		v = ia.X
 	}
 }
 
