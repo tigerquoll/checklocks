@@ -724,7 +724,8 @@ freshness.
 *   A caller trusts an annotation that fails its check, and an unannotated function
     that returns the result of such a call is derived as returning a fresh object.
 *   A constructor that calls anything on its object, converts it, or hands out any
-    part of it is not derived, so its callers keep their reports. An annotated
+    part of it is not derived, so its callers keep their reports. Nor is one whose
+    result is merged from two paths or converted to a named pointer type. An annotated
     constructor, or code in one function, still treats a field address as
     publishing only that field.
 

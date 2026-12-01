@@ -945,8 +945,8 @@ func (pc *passContext) checkFreshReturns(fn *ssa.Function) {
 	}
 }
 
-// deriveReturnsFresh gives an undeclared function that returns only a new object it has just
-// filled in ReturnsFresh, and reports whether it did.
+// deriveReturnsFresh gives ReturnsFresh to an undeclared function that returns only a new
+// object it has just filled in, and reports whether it did.
 func (pc *passContext) deriveReturnsFresh(fn *ssa.Function) bool {
 	obj := funcObject(fn)
 	if obj == nil || fn.Blocks == nil || fn.Signature.Results().Len() != 1 {
@@ -1043,8 +1043,8 @@ func onlyFilledIn(v ssa.Value, top bool) bool {
 }
 
 // computeFreshFacts works out the facts about unpublished objects for a package: what each
-// function publishes, which functions return an unpublished object, and whether the
-// declared ones do.
+// function publishes, which functions return an unpublished object, and whether those
+// that do are right.
 func (pc *passContext) computeFreshFacts(funcs []*ssa.Function) {
 	// A caller consults Publishes to know whether an object it passed is still unreachable
 	// afterwards. This is a fixpoint: a function publishes what its callees publish.
