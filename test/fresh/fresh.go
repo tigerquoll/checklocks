@@ -2081,3 +2081,206 @@ func sliceElemParam(s []t4Slot) {
 	sl.mu.Unlock()
 	t.v = 1 // +checklocksfail=invalid field access
 }
+
+// --- a function that returns an object it built returns a fresh object -------------------------
+
+type gT2 struct {
+	mu sync.Mutex
+	v  int // +checklocks:mu
+}
+
+type gBox[X any] struct {
+	mu sync.Mutex
+	v  X // +checklocks:mu
+}
+
+type drvMaker interface{ build() *gT }
+
+type drvImpl struct{}
+
+func (drvImpl) build() *gT { return &gT{} }
+
+func newDrvT() *gT { return &gT{} }
+
+func drvDirect() {
+	t := newDrvT()
+	t.v = 2
+}
+
+func newDrvChainAfter() *gT { return newDrvLater() }
+
+func newDrvLater() *gT { return &gT{} }
+
+func drvChainAfter() {
+	t := newDrvChainAfter()
+	t.v = 2
+}
+
+func newDrvChainBefore() *gT { return newDrvT() }
+
+func drvChainBefore() {
+	t := newDrvChainBefore()
+	t.v = 2
+}
+
+func drvCross() {
+	b := crosspkg.NewCrossBox()
+	b.V = 2
+}
+
+func (t *gT) newSibling() *gT { return &gT{} }
+
+func drvMethod() {
+	a := &gT{}
+	b := a.newSibling()
+	b.v = 2
+}
+
+// The receiver stays unpublished across the call.
+func drvRecvKept() {
+	a := &gT{}
+	_ = a.newSibling()
+	a.v = 1
+}
+
+func newGBox[X any]() *gBox[X] { return &gBox[X]{} }
+
+func drvGeneric() {
+	b := newGBox[int]()
+	b.v = 2
+}
+
+func newDrvPub() *gT {
+	t := &gT{}
+	globalGT = t
+	return t
+}
+
+func notDrvPub() {
+	t := newDrvPub()
+	t.v = 2 // +checklocksfail=invalid field access
+}
+
+func newDrvGo() *gT {
+	t := &gT{}
+	p := &t.v
+	go func() { *p = 2 }()
+	return t
+}
+
+func notDrvGo() {
+	t := newDrvGo()
+	t.v = 2 // +checklocksfail=invalid field access
+}
+
+func pubGT(t *gT) { globalGT = t }
+
+func newDrvDefer() *gT {
+	t := &gT{}
+	defer pubGT(t)
+	return t
+}
+
+func notDrvDefer() {
+	t := newDrvDefer()
+	t.v = 2 // +checklocksfail=invalid field access
+}
+
+func newDrvGlobal() *gT { return globalGT }
+
+func notDrvGlobal() {
+	t := newDrvGlobal()
+	t.v = 2 // +checklocksfail=invalid field access
+}
+
+func getGT() *gT { return globalGT }
+
+func newDrvGetter() *gT { return getGT() }
+
+func notDrvGetter() {
+	t := newDrvGetter()
+	t.v = 2 // +checklocksfail=invalid field access
+}
+
+func newDrvNil() *gT { return nil }
+
+func notDrvNil() {
+	t := newDrvNil()
+	t.v = 2 // +checklocksfail=invalid field access
+}
+
+func newDrvRec(n int) *gT {
+	if n == 0 {
+		return &gT{}
+	}
+	return newDrvRec(n - 1)
+}
+
+func notDrvRec() {
+	t := newDrvRec(1)
+	t.v = 2 // +checklocksfail=invalid field access
+}
+
+func newDrvErr() (*gT, error) { return &gT{}, nil }
+
+func notDrvErr() {
+	t, _ := newDrvErr()
+	t.v = 2 // +checklocksfail=invalid field access
+}
+
+func notDrvIface() {
+	var m drvMaker = drvImpl{}
+	t := m.build()
+	t.v = 2 // +checklocksfail=invalid field access
+}
+
+func notDrvClosure() {
+	f := func() *gT { return &gT{} }
+	t := f()
+	t.v = 2 // +checklocksfail=invalid field access
+}
+
+// +checklocksfresh:p
+func keep(p *gT) *gT { return p }
+
+func notDrvKeep() {
+	y := &gT{}
+	x := keep(y)
+	globalGT = y
+	x.v = 2 // +checklocksfail=invalid field access
+}
+
+// +checklocksfresh:p
+func wrapWith(p *gT) *gT { return p.with() }
+
+func notDrvWrapWith() {
+	y := &gT{}
+	x := wrapWith(y)
+	globalGT = y
+	x.v = 2 // +checklocksfail=invalid field access
+}
+
+func wrapWithBare(p *gT) *gT { return p.with() } // +checklocksfail=with requires an unpublished object for parameter 0
+
+func notDrvWrapWithBare() {
+	y := &gT{}
+	x := wrapWithBare(y)
+	globalGT = y
+	x.v = 2 // +checklocksfail=invalid field access
+}
+
+// +checklocksfresh:p
+func adopt(p *gT) *gT2 { return &gT2{} }
+
+func drvAdopt() {
+	a := adopt(globalGT) // +checklocksfail=requires an unpublished object
+	a.v = 2
+}
+
+// +checklocksreturnsfresh
+func newWrap() *gT { return newDrvT() }
+
+func annotatedWrap() {
+	t := newWrap()
+	t.v = 2
+}

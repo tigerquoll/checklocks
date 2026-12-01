@@ -519,29 +519,7 @@ func run(pass *analysis.Pass) (any, error) {
 		pc.globalAccessorFactsFor(fn)
 	}
 
-	// Work out which parameters each function publishes, which is what a caller of it
-	// consults to know whether an object it passed is still unreachable afterwards.
-	// This is a fixpoint: a function publishes what its callees publish.
-	for _, fn := range state.SrcFuncs {
-		pc.seedPublishes(fn)
-	}
-	for round := 0; round < maxPublishRounds; round++ {
-		changed := false
-		for _, fn := range state.SrcFuncs {
-			if pc.computePublishes(fn) {
-				changed = true
-			}
-		}
-		if !changed {
-			break
-		}
-	}
-
-	// Check the declarations that a function returns an unpublished object. A call site
-	// trusts the annotation, so it is verified where it is written.
-	for _, fn := range state.SrcFuncs {
-		pc.checkFreshReturns(fn)
-	}
+	pc.computeFreshFacts(state.SrcFuncs)
 
 	// Derive the exclusions of the methods that take their own receiver's
 	// lock. This must precede the scan, which consults the facts at each

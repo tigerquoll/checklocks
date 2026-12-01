@@ -634,6 +634,14 @@ function with several results may not return one of its parameters, even a
 before this, and no multi-result constructor in this repository relies on that
 older meaning.
 
+The annotation is optional for a function with one result. An unannotated function
+with a single pointer-like result, whose every non-nil result is an object it
+built or got from such a function, is treated as returning a fresh object, in this
+package and for callers in other packages. The annotation remains a declaration,
+and it is checked. A result that is, or comes through a call that takes, a
+`+checklocksfresh` parameter is not derived, since a caller cannot tell it from the
+argument.
+
 `+checklocksfresh:p` says a parameter must arrive unpublished, and is verified at
 every call site. Both the guarded fields of such an object and the lock
 preconditions of what it is passed to are then elided while it stays unpublished.
@@ -709,8 +717,12 @@ freshness.
     global container, and a guard that is an unexported lock of another package
     does not resolve under `go vet`: both stores publish.
 *   A `+checklocksreturnsfresh` method that returns its `+checklocksfresh` receiver
-    gives the caller a second root: after `u := t.with()`, publishing `t` does not
-    end `u`'s freshness.
+    (the `with()` builder) gives a direct caller a second root: after
+    `u := t.with()`, publishing `t` does not end `u`'s freshness.
+*   A function with several results is not derived, and neither is a recursive
+    constructor.
+*   A caller trusts an annotation that fails its check, and a function derived from
+    a caller of one inherits that trust.
 
 ### Derived exclusions
 

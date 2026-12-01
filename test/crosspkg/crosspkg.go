@@ -123,3 +123,12 @@ type AliasPair struct {
 func AliasedReq(o *AliasPair) { // +checklocksfail=annotation o.In.Mu specified more than once, already required
 	o.V = 1
 }
+
+// CrossBox has a guarded field and an unannotated constructor.
+type CrossBox struct {
+	Mu sync.Mutex
+	// +checklocks:Mu
+	V int
+}
+
+func NewCrossBox() *CrossBox { return &CrossBox{} }

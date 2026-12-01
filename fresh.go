@@ -54,8 +54,8 @@ const (
 
 // freshFacts records what a function says, and what it does, about unpublished objects.
 type freshFacts struct {
-	// ReturnsFresh is the declaration that the returned object is unpublished. It is
-	// checked in the function that carries it.
+	// ReturnsFresh says the returned object is unpublished: declared and checked, or
+	// derived from the body.
 	ReturnsFresh bool
 
 	// FreshParams are the parameters declared to arrive unpublished, by index, with the
@@ -886,11 +886,9 @@ func (pc *passContext) freshAtContract(fs *freshState, v ssa.Value, at ssa.Instr
 	return true
 }
 
-// checkFreshReturns checks the declaration that a function returns an unpublished object.
-//
-// This is where the whole arrangement stops being an assertion: a call site trusts the
-// annotation, so the annotation is verified here, against the same rules that decide
-// freshness anywhere else.
+// checkFreshReturns checks a function that is declared or derived to return an unpublished
+// object. A call site trusts the fact, so it is verified here against the same rules that
+// decide freshness anywhere else.
 func (pc *passContext) checkFreshReturns(fn *ssa.Function) {
 	obj := funcObject(fn)
 	if obj == nil || fn.Blocks == nil {
@@ -900,18 +898,38 @@ func (pc *passContext) checkFreshReturns(fn *ssa.Function) {
 	if !pc.pass.ImportObjectFact(obj, &ff) || !ff.ReturnsFresh {
 		return
 	}
+	pc.freshReturns(fn, true)
+}
+
+// freshReturns reports whether every non-nil result of fn is an unpublished object, and
+// whether any result is non-nil. With report set it also reports each Return that fails.
+// Without it, only roots that hold for a function with no declaration count.
+func (pc *passContext) freshReturns(fn *ssa.Function, report bool) (ok, someNonNil bool) {
+	ok = true
 	fs := pc.computeFresh(fn, nil)
+	if !report {
+		for root := range fs.roots {
+			if _, isParam := root.(*ssa.Parameter); isParam {
+				delete(fs.roots, root)
+			} else if call, isCall := root.(*ssa.Call); isCall && pc.takesFreshParams(call.Common()) {
+				delete(fs.roots, root)
+			}
+		}
+	}
 	// A parent's lock does not protect what is reachable through it after the return.
 	for root := range fs.roots {
 		fs.escapes[root] = pc.escapesOf(root, allFields, false, true /* forExport */, nil, make(map[ssa.Value]bool))
 	}
 	multi := fn.Signature.Results().Len() > 1
 	notFresh := func(ret *ssa.Return) {
-		pc.maybeFail(ret.Pos(), "%s returns an object that is not fresh, but is declared to: it is either not allocated here nor from a constructor declaring one, or it is published before the return", fn.Name())
+		ok = false
+		if report {
+			pc.maybeFail(ret.Pos(), "%s returns an object that is not fresh, but is declared to: it is either not allocated here nor from a constructor declaring one, or it is published before the return", fn.Name())
+		}
 	}
 	for _, b := range fn.Blocks {
-		ret, ok := b.Instrs[len(b.Instrs)-1].(*ssa.Return)
-		if !ok {
+		ret, isRet := b.Instrs[len(b.Instrs)-1].(*ssa.Return)
+		if !isRet {
 			continue
 		}
 		for i, res := range ret.Results {
@@ -921,18 +939,22 @@ func (pc *passContext) checkFreshReturns(fn *ssa.Function) {
 			if !isPointerLike(res.Type()) || multi && isErrorType(fn.Signature.Results().At(i).Type()) {
 				// The object may not leave through a result the caller does not track.
 				if multi && fs.roots[unindexedRoot(res)] {
-					pc.maybeFail(ret.Pos(), "%s returns its fresh object through a result that is not checked; return it only as a pointer", fn.Name())
+					ok = false
+					if report {
+						pc.maybeFail(ret.Pos(), "%s returns its fresh object through a result that is not checked; return it only as a pointer", fn.Name())
+					}
 				}
 				continue
 			}
 			// There is no object behind a nil.
-			if c, ok := res.(*ssa.Const); ok && c.IsNil() {
+			if c, isConst := res.(*ssa.Const); isConst && c.IsNil() {
 				continue
 			}
+			someNonNil = true
 			// A caller cannot tie a result to the argument it came from.
 			if multi {
 				root, _ := freshRootOf(res)
-				if _, ok := root.(*ssa.Parameter); ok {
+				if _, isParam := root.(*ssa.Parameter); isParam {
 					notFresh(ret)
 					continue
 				}
@@ -942,6 +964,80 @@ func (pc *passContext) checkFreshReturns(fn *ssa.Function) {
 			}
 			notFresh(ret)
 		}
+	}
+	return ok, someNonNil
+}
+
+// takesFreshParams reports whether a call is to a function that declares parameters
+// unpublished, which makes its result one a caller can tie to an argument.
+func (pc *passContext) takesFreshParams(common *ssa.CallCommon) bool {
+	callee := common.StaticCallee()
+	if callee == nil {
+		return false
+	}
+	obj := funcObject(callee)
+	if obj == nil {
+		return false
+	}
+	var ff freshFacts
+	return pc.pass.ImportObjectFact(obj, &ff) && len(ff.FreshParams) > 0
+}
+
+// deriveReturnsFresh gives an undeclared single-result function ReturnsFresh when every
+// non-nil result is an object it built, and reports whether it did.
+func (pc *passContext) deriveReturnsFresh(fn *ssa.Function) bool {
+	obj := funcObject(fn)
+	if obj == nil || fn.Blocks == nil || fn.Signature.Results().Len() != 1 || !isPointerLike(fn.Signature.Results().At(0).Type()) {
+		return false
+	}
+	var ff freshFacts
+	pc.pass.ImportObjectFact(obj, &ff)
+	if ff.ReturnsFresh {
+		return false
+	}
+	if ok, someNonNil := pc.freshReturns(fn, false); !ok || !someNonNil {
+		return false
+	}
+	ff.ReturnsFresh = true
+	pc.pass.ExportObjectFact(obj, &ff)
+	return true
+}
+
+// computeFreshFacts works out the facts about unpublished objects for a package: what each
+// function publishes, which functions return an unpublished object, and whether the
+// declared ones do.
+func (pc *passContext) computeFreshFacts(funcs []*ssa.Function) {
+	// A caller consults Publishes to know whether an object it passed is still unreachable
+	// afterwards. This is a fixpoint: a function publishes what its callees publish.
+	for _, fn := range funcs {
+		pc.seedPublishes(fn)
+	}
+	for round := 0; round < maxPublishRounds; round++ {
+		changed := false
+		for _, fn := range funcs {
+			if pc.computePublishes(fn) {
+				changed = true
+			}
+		}
+		if !changed {
+			break
+		}
+	}
+
+	// Facts only grow, so the result does not depend on the order of funcs.
+	for round := 0; round < maxPublishRounds; round++ {
+		changed := false
+		for _, fn := range funcs {
+			if pc.deriveReturnsFresh(fn) {
+				changed = true
+			}
+		}
+		if !changed {
+			break
+		}
+	}
+	for _, fn := range funcs {
+		pc.checkFreshReturns(fn)
 	}
 }
 
