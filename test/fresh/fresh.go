@@ -2284,3 +2284,193 @@ func annotatedWrap() {
 	t := newWrap()
 	t.v = 2
 }
+
+// --- an object handed out as a key, a handle or a field address is published -------------------
+
+var keyGlobal = map[*gT]bool{}
+
+func newKeyDirect() *gT {
+	t := &gT{}
+	keyGlobal[t] = true
+	return t
+}
+
+func keyDirect() {
+	t := newKeyDirect()
+	t.v = 2 // +checklocksfail=invalid field access
+}
+
+func addKey(t *gT) { keyGlobal[t] = true }
+
+func newKeyHelper() *gT {
+	t := &gT{}
+	addKey(t)
+	return t
+}
+
+func keyHelper() {
+	t := newKeyHelper()
+	t.v = 2 // +checklocksfail=invalid field access
+}
+
+func (t *gT) register() { keyGlobal[t] = true }
+
+func newKeyRecv() *gT {
+	t := &gT{}
+	t.register()
+	return t
+}
+
+func keyRecv() {
+	t := newKeyRecv()
+	t.v = 2 // +checklocksfail=invalid field access
+}
+
+type keyReg struct {
+	mu sync.Mutex
+	m  map[*gT]bool // +checklocks:mu
+}
+
+func newKeyGuarded(r *keyReg) *gT {
+	r.mu.Lock()
+	t := &gT{}
+	r.m[t] = true
+	r.mu.Unlock()
+	return t
+}
+
+func keyGuarded(r *keyReg) {
+	t := newKeyGuarded(r)
+	t.v = 2 // +checklocksfail=invalid field access
+}
+
+func keyLocal() {
+	m := map[*gT]bool{}
+	t := &gT{}
+	m[t] = true
+	t.v = 2 // +checklocksfail=invalid field access
+}
+
+// +checklocksreturnsfresh
+func newKeyAnnotated() *gT {
+	t := &gT{}
+	keyGlobal[t] = true
+	return t // +checklocksfail=returns an object that is not fresh
+}
+
+func stashPtr(p unsafe.Pointer) { globalGT = (*gT)(p) }
+
+func newHdlPtr() *gT {
+	t := &gT{}
+	stashPtr(unsafe.Pointer(t))
+	return t
+}
+
+func hdlPtr() {
+	t := newHdlPtr()
+	t.v = 2 // +checklocksfail=invalid field access
+}
+
+var hdlSinkUintptr uintptr
+
+func stashUintptr(h uintptr) { hdlSinkUintptr = h }
+
+func newHdlUintptr() *gT {
+	t := &gT{}
+	stashUintptr(uintptr(unsafe.Pointer(t)))
+	return t
+}
+
+func hdlUintptr() {
+	t := newHdlUintptr()
+	t.v = 2 // +checklocksfail=invalid field access
+}
+
+var hdlSinkUint64 uint64
+
+func stashUint64(h uint64) { hdlSinkUint64 = h }
+
+func newHdlUint64() *gT {
+	t := &gT{}
+	stashUint64(uint64(uintptr(unsafe.Pointer(t))))
+	return t
+}
+
+func hdlUint64() {
+	t := newHdlUint64()
+	t.v = 2 // +checklocksfail=invalid field access
+}
+
+type hdlName uintptr
+
+var hdlSinkNamed hdlName
+
+func stashNamed(h hdlName) { hdlSinkNamed = h }
+
+func newHdlNamed() *gT {
+	t := &gT{}
+	stashNamed(hdlName(unsafe.Pointer(t)))
+	return t
+}
+
+func hdlNamed() {
+	t := newHdlNamed()
+	t.v = 2 // +checklocksfail=invalid field access
+}
+
+// +checklocksreturnsfresh
+func newHdlAnnotated() *gT {
+	t := &gT{}
+	stashPtr(unsafe.Pointer(t))
+	return t // +checklocksfail=returns an object that is not fresh
+}
+
+type keyInner struct {
+	mu sync.Mutex
+	v  int // +checklocks:mu
+}
+
+type keyOuter struct{ in keyInner }
+
+var keyInnerSink *keyInner
+
+func stashInner(p unsafe.Pointer) { keyInnerSink = (*keyInner)(p) }
+
+func newKeyOuter() *keyOuter {
+	o := &keyOuter{}
+	stashInner(unsafe.Pointer(&o.in))
+	return o
+}
+
+func keyOuterCaller() {
+	o := newKeyOuter()
+	o.in.v = 2 // +checklocksfail=invalid field access
+}
+
+// +checklocksreturnsfresh
+func newKeyOuterAnnotated() *keyOuter {
+	o := &keyOuter{}
+	stashInner(unsafe.Pointer(&o.in))
+	return o // +checklocksfail=returns an object that is not fresh
+}
+
+type keyFirst struct {
+	head int
+	mu   sync.Mutex
+	v    int // +checklocks:mu
+}
+
+var keyFirstSink *keyFirst
+
+func stashHead(p unsafe.Pointer) { keyFirstSink = (*keyFirst)(p) }
+
+func newKeyFirst() *keyFirst {
+	t := &keyFirst{}
+	stashHead(unsafe.Pointer(&t.head))
+	return t
+}
+
+func keyFirstCaller() {
+	t := newKeyFirst()
+	t.v = 2 // +checklocksfail=invalid field access
+}

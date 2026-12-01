@@ -115,9 +115,7 @@ func hasIndex(in []int, n int) bool {
 	return false
 }
 
-// maxPublishRounds bounds the fixpoint that works out what a function publishes. The sets
-// only grow over a finite number of parameters, so it settles well inside this; the bound
-// is a guard against a bug rather than an expected outcome.
+// maxPublishRounds bounds the Publishes and the derivation fixpoints; both settle well inside it.
 const maxPublishRounds = 100
 
 // escapePoint is one place a value stops being unpublished.
@@ -413,8 +411,7 @@ func (pc *passContext) computeFresh(fn *ssa.Function, outer *freshState) *freshS
 		}
 	}
 
-	// An allocation, and the result of a constructor that declares its result
-	// unpublished, are the other two roots.
+	// An allocation, and the result of a function that returns an unpublished object, are the other two roots.
 	for _, b := range fn.Blocks {
 		for _, inst := range b.Instrs {
 			switch x := inst.(type) {
@@ -439,8 +436,7 @@ func (pc *passContext) computeFresh(fn *ssa.Function, outer *freshState) *freshS
 	return fs
 }
 
-// returnsFresh reports whether a call is to a function declaring that what it returns is
-// unpublished.
+// returnsFresh reports whether a call is to a function that returns an unpublished object.
 func (pc *passContext) returnsFresh(common *ssa.CallCommon) bool {
 	callee := common.StaticCallee()
 	if callee == nil {
@@ -505,7 +501,11 @@ func (pc *passContext) escapesOf(v ssa.Value, field int, guarded bool, forExport
 		case *ssa.ChangeType:
 			out = append(out, pc.escapesOf(x, field, guarded, forExport, unpublished, seen)...)
 		case *ssa.Convert:
-			out = append(out, pc.escapesOf(x, field, guarded, forExport, unpublished, seen)...)
+			g := guarded
+			if p, ok := types.Unalias(x.X.Type()).Underlying().(*types.Pointer); ok && field != allFields {
+				g = g || pc.containsGuarded(p.Elem())
+			}
+			out = append(out, pc.escapesOf(x, field, g, forExport, unpublished, seen)...)
 		case *ssa.Extract:
 			// A reference result is a view of the call's object; any other
 			// component carries nothing of it.
@@ -534,7 +534,7 @@ func (pc *passContext) escapesOf(v ssa.Value, field int, guarded bool, forExport
 			}
 			escape(x)
 		case *ssa.MapUpdate:
-			if x.Value != v {
+			if x.Value != v && x.Key != v {
 				continue
 			}
 			if !forExport && pc.protectedPublication(x, x.Map, unpublished) {
@@ -808,7 +808,7 @@ func (pc *passContext) computePublishes(fn *ssa.Function) bool {
 		if hasIndex(ff.Publishes, i) {
 			continue
 		}
-		if !isPointerLike(param.Type()) {
+		if b, isBasic := types.Unalias(param.Type()).Underlying().(*types.Basic); !isPointerLike(param.Type()) && !(isBasic && (b.Kind() == types.UnsafePointer || b.Info()&types.IsInteger != 0)) {
 			continue
 		}
 		_, isStruct := resolveStruct(param.Type())
@@ -903,7 +903,7 @@ func (pc *passContext) checkFreshReturns(fn *ssa.Function) {
 
 // freshReturns reports whether every non-nil result of fn is an unpublished object, and
 // whether any result is non-nil. With report set it also reports each Return that fails.
-// Without it, only roots that hold for a function with no declaration count.
+// Without it, neither a parameter nor the result of a call that takes unpublished parameters is a root.
 func (pc *passContext) freshReturns(fn *ssa.Function, report bool) (ok, someNonNil bool) {
 	ok = true
 	fs := pc.computeFresh(fn, nil)
@@ -918,7 +918,14 @@ func (pc *passContext) freshReturns(fn *ssa.Function, report bool) (ok, someNonN
 	}
 	// A parent's lock does not protect what is reachable through it after the return.
 	for root := range fs.roots {
-		fs.escapes[root] = pc.escapesOf(root, allFields, false, true /* forExport */, nil, make(map[ssa.Value]bool))
+		es := pc.escapesOf(root, allFields, false, true /* forExport */, nil, make(map[ssa.Value]bool))
+		if !report {
+			// A field address that escapes may lead back to the object.
+			for i := range es {
+				es[i].field = allFields
+			}
+		}
+		fs.escapes[root] = es
 	}
 	multi := fn.Signature.Results().Len() > 1
 	notFresh := func(ret *ssa.Return) {
@@ -968,8 +975,8 @@ func (pc *passContext) freshReturns(fn *ssa.Function, report bool) (ok, someNonN
 	return ok, someNonNil
 }
 
-// takesFreshParams reports whether a call is to a function that declares parameters
-// unpublished, which makes its result one a caller can tie to an argument.
+// takesFreshParams reports whether a call's static callee declares unpublished parameters,
+// in which case its result may be one of the arguments.
 func (pc *passContext) takesFreshParams(common *ssa.CallCommon) bool {
 	callee := common.StaticCallee()
 	if callee == nil {
@@ -1024,7 +1031,8 @@ func (pc *passContext) computeFreshFacts(funcs []*ssa.Function) {
 		}
 	}
 
-	// Facts only grow, so the result does not depend on the order of funcs.
+	// Facts only grow, so the result does not depend on the order of funcs when this
+	// converges within the bound.
 	for round := 0; round < maxPublishRounds; round++ {
 		changed := false
 		for _, fn := range funcs {

@@ -635,10 +635,10 @@ before this, and no multi-result constructor in this repository relies on that
 older meaning.
 
 The annotation is optional for a function with one result. An unannotated function
-with a single pointer-like result, whose every non-nil result is an object it
-built or got from such a function, is treated as returning a fresh object, in this
-package and for callers in other packages. The annotation remains a declaration,
-and it is checked. A result that is, or comes through a call that takes, a
+with one pointer result (an interface, map, slice, channel or function result is
+not derived), whose every non-nil result is an object it built or got from such a
+function, is treated as returning a fresh object, in this package and for callers
+in other packages. The annotation remains a declaration, and it is checked. A result that is, or comes through a call that takes, a
 `+checklocksfresh` parameter is not derived, since a caller cannot tell it from the
 argument.
 
@@ -656,9 +656,9 @@ code that can run after that point.
 
 | | |
 | --- | --- |
-| stored in a global, an unguarded field, a channel, an interface | published |
+| stored in a global, an unguarded field, a map key, a channel, an interface | published |
 | captured by a closure or a `go` statement | published |
-| passed to a parameter the callee publishes | published |
+| passed to a parameter the callee publishes, as a pointer or as an `unsafe.Pointer` or integer handle made from it | published |
 | passed to a function nothing is known about | published |
 | stored into a **lock-guarded** field, when the container is a parameter (not `+checklocksfresh`), a global or a captured variable, reached through fields or elements of an array it contains, and the field's guard resolves in this package | **not** published by that store, for the rest of the function (see Limits) |
 | stored into a lock-guarded field of any other container: one this function built, or reached through a local variable, a loaded pointer field, a slice element, a call result, a channel receive, a type assertion, a map lookup, a literal, a merge of values or a parameter a closure captures | published, even when the container is never shared |
@@ -666,7 +666,7 @@ code that can run after that point.
 | compared with `==` or `!=` (against an interface value, the conversion publishes it) | not published |
 | `go f(x)` where `f` declares `x` `+checklocksfresh` | reported if `x` is published before or after the `go` statement |
 | `&obj.field` taken and passed on | publishes that field, not the object |
-| `&obj.inner` of a nested struct or array value holding a guarded field outside a lock, passed on | publishes that field here; the object, to callers and at the sites in the next row |
+| `&obj.inner` of a nested struct or array value holding a guarded field outside a lock, passed on, also as an `unsafe.Pointer` | publishes that field here; the object, to callers and at the sites in the next row |
 | a guarded field already published, at the return of a `+checklocksreturnsfresh` function, a `+checklocksfresh` argument or an elided lock precondition | published |
 | a deferred call | runs at the return, so every other publication the function records precedes it |
 
@@ -721,8 +721,11 @@ freshness.
     `u := t.with()`, publishing `t` does not end `u`'s freshness.
 *   A function with several results is not derived, and neither is a recursive
     constructor.
-*   A caller trusts an annotation that fails its check, and a function derived from
-    a caller of one inherits that trust.
+*   A caller trusts an annotation that fails its check, and an unannotated function
+    that returns the result of such a call is derived as returning a fresh object.
+*   A constructor that publishes a field address is not derived. For an annotated
+    constructor, or code in one function, a container recovered from a field
+    address is not seen.
 
 ### Derived exclusions
 
