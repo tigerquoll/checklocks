@@ -658,7 +658,7 @@ code that can run after that point.
 | --- | --- |
 | stored in a global, an unguarded field, a map key, a channel, an interface | published |
 | captured by a closure or a `go` statement | published |
-| passed to a parameter the callee publishes, as a pointer or as an `unsafe.Pointer` or integer handle made from it | published |
+| passed to a parameter the callee publishes, as a pointer or as an `unsafe.Pointer`, integer or float handle made from it | published |
 | passed to a function nothing is known about | published |
 | stored into a **lock-guarded** field, when the container is a parameter (not `+checklocksfresh`), a global or a captured variable, reached through fields or elements of an array it contains, and the field's guard resolves in this package | **not** published by that store, for the rest of the function (see Limits) |
 | stored into a lock-guarded field of any other container: one this function built, or reached through a local variable, a loaded pointer field, a slice element, a call result, a channel receive, a type assertion, a map lookup, a literal, a merge of values or a parameter a closure captures | published, even when the container is never shared |

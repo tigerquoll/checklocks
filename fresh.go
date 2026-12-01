@@ -809,7 +809,7 @@ func (pc *passContext) computePublishes(fn *ssa.Function) bool {
 			continue
 		}
 		b, isBasic := types.Unalias(param.Type()).Underlying().(*types.Basic)
-		isHandle := isBasic && (b.Kind() == types.UnsafePointer || b.Info()&types.IsInteger != 0)
+		isHandle := isBasic && (b.Kind() == types.UnsafePointer || b.Info()&(types.IsInteger|types.IsFloat) != 0)
 		if !isPointerLike(param.Type()) && !isHandle {
 			continue
 		}

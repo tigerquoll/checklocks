@@ -2620,3 +2620,54 @@ func drfSelfCaller() {
 	t := newDrfSelf()
 	t.v = 2 // +checklocksfail=invalid field access
 }
+
+var fhdlSink float64
+
+func fhdlStashFloat(f float64) { fhdlSink = f }
+
+// +checklocksreturnsfresh
+func newFhdlAnnotated() *gT {
+	t := &gT{}
+	fhdlStashFloat(float64(uintptr(unsafe.Pointer(t))))
+	return t // +checklocksfail=returns an object that is not fresh
+}
+
+func newFhdl64() *gT {
+	t := &gT{}
+	fhdlStashFloat(float64(uintptr(unsafe.Pointer(t))))
+	t.v = 2 // +checklocksfail=invalid field access
+	return t
+}
+
+var fhdlSink32 float32
+
+func fhdlStash32(f float32) { fhdlSink32 = f }
+
+func newFhdl32() *gT {
+	t := &gT{}
+	fhdlStash32(float32(uintptr(unsafe.Pointer(t))))
+	t.v = 2 // +checklocksfail=invalid field access
+	return t
+}
+
+type fhdlF float64
+
+var fhdlSinkNamed fhdlF
+
+func fhdlStashNamed(f fhdlF) { fhdlSinkNamed = f }
+
+func newFhdlNamed() *gT {
+	t := &gT{}
+	fhdlStashNamed(fhdlF(uintptr(unsafe.Pointer(t))))
+	t.v = 2 // +checklocksfail=invalid field access
+	return t
+}
+
+func fhdlRelay(f float64) { fhdlStashFloat(f) }
+
+func newFhdlRelay() *gT {
+	t := &gT{}
+	fhdlRelay(float64(uintptr(unsafe.Pointer(t))))
+	t.v = 2 // +checklocksfail=invalid field access
+	return t
+}
