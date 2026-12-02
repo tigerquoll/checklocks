@@ -665,6 +665,7 @@ code that can run after that point.
 | passed to a function that returns it (`func id(t *T) *T { return t }`) | published |
 | compared with `==` or `!=` (against an interface value, the conversion publishes it) | not published |
 | `go f(x)` where `f` declares `x` `+checklocksfresh` | reported if `x` is published before or after the `go` statement |
+| a method value of a method that declares a parameter `+checklocksfresh` | checked at each call of it, with that call's arguments; passed, stored or returned, it is reported at the selector |
 | `&obj.field` taken and passed on | publishes the object, except to the calls named below |
 | a deferred call | runs at the return, so every other publication the function records precedes it |
 
@@ -701,6 +702,9 @@ freshness.
 *   A call site the analysis cannot see cannot be checked: an interface dispatch,
     or a caller in a package outside the run. That is the boundary every
     annotation in this tool has.
+*   A method value that binds a fresh receiver (`f := (&T{}).M`) is reported, since the
+    binding captures the receiver; and one that is passed, stored or returned is
+    reported even if every later caller passes a fresh object.
 *   A fresh object stored into another fresh object's field is treated as
     published. Following it would need the container's own publication to end the
     contained object's freshness, which is a reachability question this does not
@@ -849,7 +853,8 @@ reported at the body's closing brace.
 position. These are about the call inside a bound-method wrapper (a method value
 such as `f := t.M`): a lock-op method value other than one a declared function
 only returns, a method value of an annotated non-lock method (escaping or called
-locally), and a lock-op method value whose method has a precondition; and the
+locally), and a lock-op method value whose method has a precondition (a method
+value of a `+checklocksfresh` method is reported at its calls, not here); and the
 recover block of a `+checklocksreturnsfresh` function with a `defer`.
 An ignore on the enclosing function suppresses the wrapper ones, and
 `-checklocks.wrappers=false` drops them when the output must be clean.

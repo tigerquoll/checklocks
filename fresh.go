@@ -1054,6 +1054,10 @@ func (pc *passContext) freshArgument(wc *walkContext, site callSite, fg function
 // arrive unpublished is an object nothing else can reach yet. suppress withholds the
 // report, as force or ignore does.
 func (pc *passContext) checkFreshArgs(wc *walkContext, call ssa.CallInstruction, suppress bool) {
+	// The calls of a method value judge the arguments its wrapper passes on.
+	if isBoundMethod(call.Parent()) {
+		return
+	}
 	common := call.Common()
 	callee := common.StaticCallee()
 	if callee == nil {
@@ -1067,13 +1071,22 @@ func (pc *passContext) checkFreshArgs(wc *walkContext, call ssa.CallInstruction,
 	if !pc.pass.ImportObjectFact(obj, &ff) || len(ff.FreshParams) == 0 {
 		return
 	}
+	args, name := common.Args, callee.Name()
+	if isBoundMethod(callee) {
+		name = obj.Name()
+		mc, ok := common.Value.(*ssa.MakeClosure)
+		if !ok {
+			return
+		}
+		args = append([]ssa.Value{mc.Bindings[0]}, args...)
+	}
 	for _, index := range ff.FreshParams {
-		if index >= len(common.Args) {
+		if index >= len(args) {
 			continue
 		}
-		arg := common.Args[index]
+		arg := args[index]
 		fresh := wc.fresh.isFreshAt(arg, call)
-		pc.decide(decisionAt{inst: call, pos: call.Pos(), context: wc.context}, freshArg, fresh, callee.Name(), index)
+		pc.decide(decisionAt{inst: call, pos: call.Pos(), context: wc.context}, freshArg, fresh, name, index)
 		if fresh {
 			continue
 		}
@@ -1081,6 +1094,45 @@ func (pc *passContext) checkFreshArgs(wc *walkContext, call ssa.CallInstruction,
 			pc.suppressed()
 			continue
 		}
-		pc.maybeFail(call.Pos(), "%s requires an unpublished object for parameter %d, and this one is not provably unpublished here", callee.Name(), index)
+		pc.maybeFail(call.Pos(), "%s requires an unpublished object for parameter %d, and this one is not provably unpublished here", name, index)
+	}
+}
+
+// checkFreshEscape reports a method value of a method with fresh parameters that is used
+// other than as the function of a call, go or defer: its callers' arguments cannot be seen.
+func (pc *passContext) checkFreshEscape(wc *walkContext, mc *ssa.MakeClosure) {
+	fn := mc.Fn.(*ssa.Function)
+	if !isBoundMethod(fn) {
+		return
+	}
+	refs := mc.Referrers()
+	if refs == nil {
+		return
+	}
+	escapes := false
+	for _, ref := range *refs {
+		if c, ok := ref.(ssa.CallInstruction); ok && c.Common().Value == ssa.Value(mc) {
+			continue
+		}
+		escapes = true
+	}
+	if !escapes {
+		return
+	}
+	obj := funcObject(fn)
+	var ff freshFacts
+	if !pc.pass.ImportObjectFact(obj, &ff) {
+		return
+	}
+	var lff lockFunctionFacts
+	pc.importLockFunctionFacts(obj, &lff)
+	_, forced := pc.forced[pc.positionKey(mc.Pos())]
+	for _, index := range ff.FreshParams {
+		pc.decide(decisionAt{inst: mc, pos: mc.Pos(), context: wc.context}, freshArg, false, obj.Name(), index)
+		if forced || lff.Ignore || wc.lff.Ignore {
+			pc.suppressed()
+			continue
+		}
+		pc.maybeFail(mc.Pos(), "%s requires an unpublished object for parameter %d, and this method value is called where its arguments cannot be seen", obj.Name(), index)
 	}
 }

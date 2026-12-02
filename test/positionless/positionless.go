@@ -95,3 +95,38 @@ func boundConv(mu *sync.Mutex) F {
 	mu.Lock()
 	return F(mu.Unlock) // +checklocksfail=return with unexpected locks held
 }
+
+// --- a method value of a method with a +checklocksfresh parameter ---------------------------
+
+type freshObj struct {
+	mu sync.Mutex
+	// +checklocks:mu
+	n int
+}
+
+var publishedObj = &freshObj{}
+
+type taker struct{ k int }
+
+// +checklocksfresh:p
+func (t *taker) takeFresh(p *freshObj) { p.n = 1 }
+
+// +checklocksfresh:p
+func (t *taker) takePublished(p *freshObj) { p.n = 1 }
+
+// +checklocksfresh:p
+func (t *taker) takeReturned(p *freshObj) { p.n = 1 }
+
+func mvalueFresh(t *taker) {
+	f := t.takeFresh
+	f(&freshObj{})
+}
+
+func mvaluePublished(t *taker) {
+	f := t.takePublished
+	f(publishedObj) // +checklocksfail=takePublished requires an unpublished object for parameter 1
+}
+
+func mvalueReturned(t *taker) func(*freshObj) {
+	return t.takeReturned // +checklocksfail=called where its arguments cannot be seen
+}

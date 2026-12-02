@@ -562,6 +562,12 @@ func (pc *passContext) checkCall(site callSite, wc *walkContext, ls *lockState) 
 		// Note that creating and then invoking closures locally is
 		// allowed, but analysis of passing closures is done when
 		// checking individual instructions.
+		if bf := fn.Fn.(*ssa.Function); isBoundMethod(bf) {
+			var mlff lockFunctionFacts
+			pc.importLockFunctionFacts(funcObject(bf), &mlff)
+			_, forced := pc.forced[pc.positionKey(site.Pos())]
+			pc.checkFreshArgs(wc, site.instr, forced || mlff.Ignore || lff.Ignore)
+		}
 		pc.checkClosure(site, wc, fn, ls)
 	default:
 		return
@@ -594,6 +600,13 @@ func (pc *passContext) checkGoCall(site callSite, wc *walkContext, ls *lockState
 		}
 	}
 
+	if mc, ok := common.Value.(*ssa.MakeClosure); ok {
+		if bf := mc.Fn.(*ssa.Function); isBoundMethod(bf) {
+			var mlff lockFunctionFacts
+			pc.importLockFunctionFacts(funcObject(bf), &mlff)
+			pc.checkFreshArgs(wc, site.instr, forced || mlff.Ignore || wc.lff.Ignore)
+		}
+	}
 	fn, ok := common.Value.(*ssa.Function)
 	if !ok {
 		return
@@ -1353,6 +1366,7 @@ func (pc *passContext) checkInstruction(inst ssa.Instruction, wc *walkContext, l
 	case *ssa.RunDefers:
 		pc.runDefers(x, wc, ls)
 	case *ssa.MakeClosure:
+		pc.checkFreshEscape(wc, x)
 		if refs := x.Referrers(); refs != nil {
 			var (
 				calls    int
