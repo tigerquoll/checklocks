@@ -656,9 +656,9 @@ func (pc *passContext) callPublishes(call ssa.CallInstruction, v ssa.Value) bool
 	return published
 }
 
-// exemptFieldCall reports whether a direct or deferred call keeps nothing of the field
-// address v it takes as its first argument: a lock operation on that lock, or a listed
-// sync or sync/atomic method or sync/atomic function.
+// exemptFieldCall reports whether a direct or deferred call taking the field address v first
+// does not publish it: a listed sync or sync/atomic call, which keeps nothing of v, or a lock
+// operation on a sync lock or on a declared lock type, which is trusted by its declaration.
 func (pc *passContext) exemptFieldCall(call ssa.CallInstruction, v ssa.Value) bool {
 	x, ok := v.(*ssa.FieldAddr)
 	if !ok {

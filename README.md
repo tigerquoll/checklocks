@@ -598,7 +598,7 @@ Two annotations state the reason, and both are checked:
 // +checklocksreturnsfresh
 func newQueue(name string) *Queue {
     q := &Queue{}
-    q.lock.setClass(1)  // taking the address of a field is not publishing the object
+    q.lock.setClass(1)  // setClass keeps nothing of the lock, so q stays unpublished
     q.name = name       // no lock: nothing else can reach q
     return q
 }
@@ -623,8 +623,8 @@ must itself be freshly allocated, or from another such constructor, and must not
 have been published on the way to the `return`.
 A literal `nil` result passes. On a function with several results the annotation
 covers every result that is a reference and not an `error`, and a caller sees them
-as one object: publishing any of them ends the freshness of all, and when two or
-more results are references, so does publishing any part of one. Error results are
+as one object: publishing any of them, or any part of one, ends the freshness of
+all. Error results are
 not checked, but an error made from the object publishes it. Only the predeclared
 `error` type is exempt; a concrete error type is checked like any other result.
 On a function with several results, the object may leave only as a pointer
@@ -679,7 +679,8 @@ first argument and is a lock operation on that lock (a `sync` lock, or a type
 declared `+checklockslocktype`), a `sync/atomic` method named Load, Store, Swap,
 CompareAndSwap, Add, And or Or, `WaitGroup.Add`, `Done` or `Wait`, `Once.Do`, a
 `sync.Map` method that reads, writes, deletes or ranges, or an exported
-`sync/atomic` function: none of them keeps its receiver.
+`sync/atomic` function. The listed `sync` and `sync/atomic` calls keep nothing
+of their receiver; a declared lock type is trusted by its declaration.
 **Publishing into a guarded container** is safe exactly as long as the lock is held. The analysis does not
 end it at the release, so an unguarded write after the `Unlock` in the same
 function is not reported (see Limits). A callee that inserts its argument into a
@@ -734,9 +735,11 @@ freshness.
     or the callee is unknown. A declared lock type (`+checklockslocktype`) is
     trusted not to keep its receiver when locked. Reported while the object is
     fresh: `sync.NewCond(&t.mu)`, Cond methods, `WaitGroup.Go`,
-    `RWMutex.RLocker`, a `sync.Pool`, a lock method value (`f := t.mu.Unlock`),
-    and a helper that locks an RWMutex, adds to a WaitGroup or stores an atomic
-    through the address it was given.
+    `RWMutex.RLocker`, a `sync.Pool`, a lock method value (`f := t.mu.Unlock`), a
+    method expression (`(*sync.Mutex).Lock(&t.mu)`), an element of an array field
+    or a converted field address (`atomic.AddInt64(&t.arr[0], 1)`,
+    `t.arr[0].Lock()`), and a helper that locks an RWMutex, adds to a WaitGroup
+    or passes the address it was given to a `sync/atomic` function.
 
 ### Derived exclusions
 
