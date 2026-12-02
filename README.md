@@ -680,7 +680,8 @@ object**: a goroutine holding `&q.lock` can lock the queue and cannot read
 opposite rule would leave nothing fresh anywhere. A field address turned
 into an integer or float, or into an `unsafe.Pointer` used for anything other than
 converting straight back to the same pointer type or comparing, is a handle on the
-object, since it can be turned back into the container.
+object, since it can be turned back into the container, and so is one handed to
+`unsafe.Slice` or `unsafe.String`, whose result spans the fields after it.
 **Publishing into a guarded container** is safe exactly as long as the lock is held. The analysis does not
 end it at the release, so an unguarded write after the `Unlock` in the same
 function is not reported (see Limits). A callee that inserts its argument into a
@@ -731,14 +732,17 @@ freshness.
     result is merged from two paths or converted to a named pointer type. An annotated
     constructor still treats a field address as publishing only that field, except as a
     handle (above).
-*   A field address passed on as a typed pointer and cast back to its container in
-    the callee, or merged from two paths before it is converted, still publishes
-    only that field. A field address cast to a different pointer type of the same
-    size (for an atomic on a named integer, say) is treated as a handle on the
-    object. An access through a field address cast to the container's type counts
-    every escape of the object, so publishing one field (`&t.n`) makes a later
-    `(*T)(unsafe.Pointer(&t.mu)).v` access report (a known false report on a shape
-    with no tree row).
+*   A field address passed on as a typed pointer and cast back to its container,
+    or handed to `unsafe.Slice` or `unsafe.String`, in the callee, or merged from
+    two paths before it is converted or handed to them, still publishes only that
+    field. A field address cast to a different pointer type of the same size (for
+    an atomic on a named integer, say) is treated as a handle on the object, and so
+    is one handed to `unsafe.Slice` or `unsafe.String` even when the result stays
+    in the function and inside the field. An access through a pointer whose type
+    is changed through `unsafe.Pointer` (to the container, another type, or a named
+    pointer type) counts every escape of the object, so publishing one field
+    (`&t.n`) makes a later `(*T)(unsafe.Pointer(&t.mu)).v` access report. These
+    false reports are on shapes with no tree row.
 
 ### Derived exclusions
 

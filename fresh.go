@@ -151,8 +151,8 @@ type escapePoint struct {
 // publishing the whole object would leave nothing fresh anywhere.
 const allFields = -1
 
-// castField is freshRootOf's result for a pointer cast back to a different type than the
-// field address it came from: every escape of the root counts. Never stored in an escapePoint.
+// castField is freshRootOf's result when a pointer is cast through unsafe.Pointer to another type
+// than the value it was converted from: every escape of the root counts. Never stored in an escapePoint.
 const castField = -2
 
 // freshState is what a function knows about the objects under construction in it.
@@ -274,8 +274,8 @@ func (fs *freshState) canReach(from, to ssa.Instruction) bool {
 }
 
 // freshRootOf unwraps a value to the root it is derived from, and the field that was
-// traversed to get there, if any. Of a chain of fields that is the outermost. A cast back to
-// another type than the field address gives castField.
+// traversed to get there, if any. Of a chain of fields that is the outermost. A cast through
+// unsafe.Pointer to a type other than the one it started from gives castField.
 //
 // A load is deliberately not unwrapped. Reading a pointer out of a local variable produces
 // the object it points AT, which has nothing to do with where the pointer was kept, and
@@ -949,7 +949,7 @@ func isPointerLike(t types.Type) bool {
 
 // freshAtContract is isFreshAt for a site that vouches for an object on someone else's
 // behalf: an escape of any guarded field ends freshness there as well. For a pointer into
-// the object only that field's escapes count, as in isFreshAt.
+// the object only that field's escapes count, and for a cast pointer every escape, as in isFreshAt.
 func (pc *passContext) freshAtContract(fs *freshState, v ssa.Value, at ssa.Instruction, field int) bool {
 	if !fs.isFreshAt(v, at, field) {
 		return false
