@@ -1111,6 +1111,8 @@ func (pc *passContext) checkFreshEscape(wc *walkContext, mc *ssa.MakeClosure) {
 	}
 	escapes := false
 	for _, ref := range *refs {
+		// Passing f to its own call needs a recursive named or interface type, so that
+		// argument is a conversion, which is a referrer of its own.
 		if c, ok := ref.(ssa.CallInstruction); ok && c.Common().Value == ssa.Value(mc) {
 			continue
 		}

@@ -148,8 +148,7 @@ func mvCallerIgnored(t *mvTaker) {
 // +checklocksfresh:o
 func (o *mvObj) self(k int) { o.n = k }
 
-// The receiver a method value binds is captured, which this analysis counts as publishing
-// it; a direct call (&mvObj{}).self(1) is silent. A Limit.
+// A bound receiver is captured, which counts as publishing it; a direct call is silent. A Limit.
 func mvReceiverFresh() {
 	f := (&mvObj{}).self
 	f(1) // +checklocksfail=self requires an unpublished object for parameter 0
