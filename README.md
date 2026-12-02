@@ -658,15 +658,14 @@ code that can run after that point.
 | --- | --- |
 | stored in a global, an unguarded field, a map key, a channel, an interface | published |
 | captured by a closure or a `go` statement | published |
-| passed to a parameter the callee publishes, as a pointer or as an `unsafe.Pointer`, integer or float handle made from it | published |
+| passed to a parameter the callee publishes, as a pointer or as an `unsafe.Pointer`, integer or float made from it | published |
 | passed to a function nothing is known about | published |
 | stored into a **lock-guarded** field, when the container is a parameter (not `+checklocksfresh`), a global or a captured variable, reached through fields or elements of an array it contains, and the field's guard resolves in this package | **not** published by that store, for the rest of the function (see Limits) |
 | stored into a lock-guarded field of any other container: one this function built, or reached through a local variable, a loaded pointer field, a slice element, a call result, a channel receive, a type assertion, a map lookup, a literal, a merge of values or a parameter a closure captures | published, even when the container is never shared |
 | passed to a function that returns it (`func id(t *T) *T { return t }`) | published |
 | compared with `==` or `!=` (against an interface value, the conversion publishes it) | not published |
 | `go f(x)` where `f` declares `x` `+checklocksfresh` | reported if `x` is published before or after the `go` statement |
-| `&obj.field` taken and passed on | publishes that field, not the object, except as a handle (below) |
-| `&obj.inner` of a nested struct or array value holding a guarded field outside a lock, passed on, also as an `unsafe.Pointer` that is only converted straight back or compared | publishes that field here; the object, to callers and at the sites in the next row |
+| `&obj.field` taken and passed on | publishes the object, except to the calls named below |
 | a guarded field already published, at the return of a `+checklocksreturnsfresh` function, a `+checklocksfresh` argument or an elided lock precondition | published |
 | a deferred call | runs at the return, so every other publication the function records precedes it |
 
@@ -674,14 +673,14 @@ Every case the table does not name publishes. An unknown callee — an interface
 method, a function outside the analyzed packages — publishes everything it is
 given, so the failure mode of not knowing is a report rather than a silence.
 
-Two of those need a word. **Taking the address of a field is not a handle on the
-object**: a goroutine holding `&q.lock` can lock the queue and cannot read
-`q.name`, and since taking the lock's address is what every lock call does, the
-opposite rule would leave nothing fresh anywhere. A field address turned
-into an integer or float, or into an `unsafe.Pointer` used for anything other than
-converting straight back to the same pointer type or comparing, is a handle on the
-object, since it can be turned back into the container, and so is one handed to
-`unsafe.Slice` or `unsafe.String`, whose result spans the fields after it.
+Two of those need a word. **A field address handed on publishes the whole
+object**, since it can be turned back into the container. The exception is a
+direct or deferred call (not a `go` statement) that takes the field address as its
+first argument and is a lock operation on that lock (a `sync` lock, or a type
+declared `+checklockslocktype`), a `sync/atomic` method named Load, Store, Swap,
+CompareAndSwap, Add, And or Or, `WaitGroup.Add`, `Done` or `Wait`, `Once.Do`, a
+`sync.Map` method that reads, writes, deletes or ranges, or an exported
+`sync/atomic` function: none of them keeps its receiver.
 **Publishing into a guarded container** is safe exactly as long as the lock is held. The analysis does not
 end it at the release, so an unguarded write after the `Unlock` in the same
 function is not reported (see Limits). A callee that inserts its argument into a
@@ -729,20 +728,16 @@ freshness.
     that returns the result of such a call is derived as returning a fresh object.
 *   A constructor that calls anything on its object, converts it, or hands out any
     part of it is not derived, so its callers keep their reports. Nor is one whose
-    result is merged from two paths or converted to a named pointer type. An annotated
-    constructor still treats a field address as publishing only that field, except as a
-    handle (above).
-*   A field address passed on as a typed pointer and cast back to its container,
-    or handed to `unsafe.Slice` or `unsafe.String`, in the callee, or merged from
-    two paths before it is converted or handed to them, still publishes only that
-    field. A field address cast to a different pointer type of the same size (for
-    an atomic on a named integer, say) is treated as a handle on the object, and so
-    is one handed to `unsafe.Slice` or `unsafe.String` even when the result stays
-    in the function and inside the field. An access through a pointer whose type
-    is changed through `unsafe.Pointer` (to the container, another type, or a named
-    pointer type) counts every escape of the object, so publishing one field
-    (`&t.n`) makes a later `(*T)(unsafe.Pointer(&t.mu)).v` access report. These
-    false reports are on shapes with no tree row.
+    result is merged from two paths or converted to a named pointer type.
+*   A field address handed to anything other than a direct or deferred lock
+    operation on that lock, or a listed `sync`/`sync/atomic` method or
+    `sync/atomic` function, publishes the object when the callee's summary says so
+    or the callee is unknown. A declared lock type (`+checklockslocktype`) is
+    trusted not to keep its receiver when locked. Reported while the object is
+    fresh: `sync.NewCond(&t.mu)`, Cond methods, `WaitGroup.Go`,
+    `RWMutex.RLocker`, a `sync.Pool`, a lock method value (`f := t.mu.Unlock`),
+    and a helper that locks an RWMutex, adds to a WaitGroup or stores an atomic
+    through the address it was given.
 
 ### Derived exclusions
 

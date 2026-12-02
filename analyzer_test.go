@@ -241,7 +241,7 @@ var analyzerCases = []struct {
 // test/crosspkg from source, so the unexported guard barMu resolves there and vet cannot.
 var standaloneOnly = map[string][]string{
 	"checklocks": {"test/globals.go:256:11"},
-	"fresh":      {"test/fresh/fresh.go:1617:4", "test/fresh/fresh.go:1618:14"},
+	"fresh":      {"test/fresh/fresh.go:1618:4", "test/fresh/fresh.go:1619:14"},
 }
 
 // allEnabledArgs derives the command line of a case's all-analyzers run. The

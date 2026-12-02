@@ -22,6 +22,7 @@ package fresh
 import (
 	"fmt"
 	"sync"
+	"sync/atomic"
 	"unsafe"
 
 	"github.com/tigerquoll/checklocks/test/crosspkg"
@@ -410,11 +411,11 @@ func newC1() *c1Out { return &c1Out{} }
 // +checklocks:o.mu
 func needC1(o *c1Out) {}
 
-// The escape is of in.x, whose index equals mu's; only in is published.
+// The escape is of in.x, which publishes the object.
 func innerEscapeOtherField() {
 	o := newC1()
 	sinkInt = &o.in.x
-	needC1(o)
+	needC1(o) // +checklocksfail=must hold
 }
 
 type c2In struct{ mu sync.Mutex }
@@ -538,7 +539,7 @@ func storeMu(p *nOuter) { sinkMu = &p.in.mu }
 func helperPublishesInnerLock() {
 	x := newN()
 	storeMu(x)
-	x.in.g = 1
+	x.in.g = 1 // +checklocksfail=invalid field access
 }
 
 // --- an escape from a parameter with no fields publishes it -----------------------------------
@@ -706,7 +707,7 @@ func storeIn4(p *gOut4) { sinkGInP = &p.in }
 func helperPointerField() {
 	x := newGOut4()
 	storeIn4(x)
-	x.k = 1
+	x.k = 1 // +checklocksfail=invalid field access
 }
 
 func g5() {
@@ -764,7 +765,7 @@ func interiorArgument() {
 	x := newGOut2()
 	p := &x.v
 	go func() { *p = 2 }()
-	needInMu(&x.in)
+	needInMu(&x.in) // +checklocksfail=must hold
 }
 
 // +checklockslocktype
@@ -786,7 +787,7 @@ func storeLock(q *gQ) { sinkGLk = &q.lock }
 func lockTypeNotDescended() {
 	q := newGQ()
 	storeLock(q)
-	q.name = "y"
+	q.name = "y" // +checklocksfail=invalid field access
 }
 
 // +checklocksfresh:q
@@ -795,7 +796,7 @@ func takeGQ(q *gQ) {}
 func lockTakenThenTake() {
 	q := &gQ{}
 	_ = fmt.Sprintf("%p", &q.lock)
-	takeGQ(q)
+	takeGQ(q) // +checklocksfail=requires an unpublished object
 }
 
 // --- a fresh object handed to a parent, a returned parameter or a goroutine is published -----
@@ -1234,7 +1235,7 @@ func twoOM() {
 func eMuOK() {
 	t, _ := newE()
 	sinkMuAny = &t.mu
-	t.v = 1
+	t.v = 1 // +checklocksfail=invalid field access
 }
 
 // +checklocksreturnsfresh
@@ -2949,7 +2950,7 @@ func ufldCtor() *gT {
 func ufldStayI64() {
 	s := &silN{}
 	ufldStashI64((*int64)(unsafe.Pointer(&s.n)))
-	s.v = 2
+	s.v = 2 // +checklocksfail=invalid field access
 }
 
 func ufldCmp() {
@@ -2959,7 +2960,7 @@ func ufldCmp() {
 	if p != unsafe.Pointer(&u.mu) {
 		ufldSinkMu = (*sync.Mutex)(p)
 	}
-	t.v = 2
+	t.v = 2 // +checklocksfail=invalid field access
 }
 
 type fslT struct {
@@ -3086,13 +3087,13 @@ func fslIdentQuiet() {
 	h := &fslHolder{}
 	fslMuSink = &h.mu
 	q := (*fslIn)(unsafe.Pointer(&h.in))
-	q.x = 2
+	q.x = 2 // +checklocksfail=invalid field access
 }
 
 func fslPrintln() {
 	t := &fslT{}
 	println(&t.n)
-	t.v = 2
+	t.v = 2 // +checklocksfail=invalid field access
 }
 
 type hkLoop *hkLoop
@@ -3126,4 +3127,359 @@ func hkTakeLoop(l hkLoop) {}
 func useHkSelfLoop() {
 	hkTakeLoop(hkSelfLoop()) // +checklocksfail=requires an unpublished object
 	hkTakeLoop(hkPlainLoop())
+}
+
+// fcol: a field address handed on publishes the whole object.
+
+type fcolS struct {
+	mu sync.Mutex
+	n  int32
+	m  int32
+	v  int // +checklocks:mu
+}
+
+var (
+	fcolSliceSink []int32
+	fcolGMu       *sync.Mutex
+	fcolGT        *gT
+	fcolGF        func()
+	fcolGLocker   sync.Locker
+	fcolGCond     *sync.Cond
+)
+
+func fcolStoreSlice(p *int32) { fcolSliceSink = unsafe.Slice(p, 2) }
+
+func fcolCalleeSlice() {
+	t := &fcolS{}
+	fcolStoreSlice(&t.n)
+	t.v = 2 // +checklocksfail=invalid field access
+}
+
+func fcolPhiSlice(c bool) {
+	t := &fcolS{}
+	p := &t.n
+	if c {
+		p = &t.m
+	}
+	fcolSliceSink = unsafe.Slice(p, 1)
+	t.v = 2 // +checklocksfail=invalid field access
+}
+
+func fcolCastBack(m *sync.Mutex) { fcolGT = (*gT)(unsafe.Pointer(m)) }
+
+func fcolCalleeCast() {
+	t := &gT{}
+	fcolCastBack(&t.mu)
+	t.v = 2 // +checklocksfail=invalid field access
+}
+
+func fcolKeepMu(m *sync.Mutex) { fcolGMu = m }
+
+func fcolDeferKeep() {
+	t := &gT{}
+	defer fcolKeepMu(&t.mu)
+	t.v = 2 // +checklocksfail=invalid field access
+}
+
+func fcolDeferOwn() *gT {
+	t := &gT{}
+	defer t.mu.Unlock()
+	t.v = 1
+	t.mu.Lock()
+	return t
+}
+
+type fcolEmb struct {
+	sync.Mutex
+	v int // +checklocks:Mutex
+}
+
+func fcolEmbedded() {
+	e := &fcolEmb{}
+	e.Lock()
+	e.Unlock()
+	e.v = 1
+}
+
+func fcolTryLock() {
+	t := &gT{}
+	if t.mu.TryLock() {
+		t.mu.Unlock() // +checklocksfail=already unlocked
+	}
+	t.v = 1
+}
+
+// +checklockslocktype
+type fcolPubLkT struct {
+	m  sync.Mutex
+	st int32
+}
+
+func (l *fcolPubLkT) Lock() {
+	atomic.AddInt32(&l.st, 1)
+	l.m.Lock()
+}
+
+func (l *fcolPubLkT) Unlock() {
+	l.m.Unlock()
+	atomic.AddInt32(&l.st, -1)
+}
+
+type fcolQ struct {
+	lock fcolPubLkT
+	name string // +checklocks:lock
+}
+
+func fcolPubLk() {
+	q := &fcolQ{}
+	q.lock.Lock()
+	q.lock.Unlock()
+	q.name = "y"
+}
+
+type fcolT struct {
+	mu   sync.Mutex
+	wg   sync.WaitGroup
+	once sync.Once
+	n    atomic.Int64
+	p    atomic.Pointer[int]
+	ap   atomic.Pointer[fcolT]
+	m    sync.Map
+	rw   sync.RWMutex
+	pool sync.Pool
+	raw  int64
+	arr  [2]int64
+	s    fcolI32
+	rm   fcolRMutex
+	dp   fcolDPLk
+	g    int64 // +checklocks:mu
+	v    int   // +checklocks:mu
+}
+
+type fcolI32 int32
+
+func fcolWG() {
+	t := &fcolT{}
+	t.wg.Add(1)
+	t.wg.Done()
+	t.wg.Wait()
+	t.v = 1
+}
+
+func fcolOnce() {
+	t := &fcolT{}
+	t.once.Do(func() {})
+	t.v = 1
+}
+
+func fcolAtomic() {
+	t := &fcolT{}
+	t.n.Store(0)
+	t.v = 1
+}
+
+func fcolAtomicPtr() {
+	t := &fcolT{}
+	t.p.Store(nil)
+	t.v = 1
+}
+
+func fcolMap() {
+	t := &fcolT{}
+	t.m.Store(1, 2)
+	t.v = 1
+}
+
+func fcolAtomicFn() {
+	t := &fcolT{}
+	atomic.StoreInt64(&t.raw, 0)
+	t.v = 1
+}
+
+func fcolNewCond() {
+	t := &fcolT{}
+	fcolGCond = sync.NewCond(&t.mu)
+	t.v = 1 // +checklocksfail=invalid field access
+}
+
+func fcolLockMV() {
+	t := &fcolT{}
+	fcolGF = t.mu.Unlock
+	t.v = 1 // +checklocksfail=invalid field access
+}
+
+func fcolGoLock() {
+	t := &fcolT{}
+	go t.mu.Lock()
+	t.v = 1 // +checklocksfail=invalid field access
+}
+
+func fcolWGGo() {
+	t := &fcolT{}
+	t.wg.Go(func() {})
+	t.v = 1 // +checklocksfail=invalid field access
+}
+
+func fcolRLocker() {
+	t := &fcolT{}
+	fcolGLocker = t.rw.RLocker()
+	t.v = 1 // +checklocksfail=invalid field access
+}
+
+func fcolPool() {
+	t := &fcolT{}
+	t.pool.Put(1)
+	t.v = 1 // +checklocksfail=invalid field access
+}
+
+func fcolRWLock(rw *sync.RWMutex) {
+	rw.Lock()
+	rw.Unlock()
+}
+
+func fcolRWHelper() {
+	t := &fcolT{}
+	fcolRWLock(&t.rw)
+	t.v = 1 // +checklocksfail=invalid field access
+}
+
+func fcolStoreSelf() {
+	t := &fcolT{}
+	t.ap.Store(t)
+	t.v = 1 // +checklocksfail=invalid field access
+}
+
+func fcolAtomicElem() {
+	t := &fcolT{}
+	atomic.AddInt64(&t.arr[0], 1)
+	t.v = 1 // +checklocksfail=invalid field access
+}
+
+func fcolAtomicConv() {
+	t := &fcolT{}
+	atomic.AddInt32((*int32)(&t.s), 1)
+	t.v = 1 // +checklocksfail=invalid field access
+}
+
+func Lock(m *sync.Mutex) { fcolGMu = m }
+
+func fcolFuncLock() {
+	t := &fcolT{}
+	Lock(&t.mu)
+	t.v = 1 // +checklocksfail=invalid field access
+}
+
+type fcolNIn struct {
+	wg sync.WaitGroup
+	mu sync.Mutex
+	v  int // +checklocks:mu
+}
+
+type fcolN struct{ in fcolNIn }
+
+func fcolNestedWG() {
+	t := &fcolN{}
+	t.in.wg.Add(1)
+	t.in.v = 1
+}
+
+func fcolNestedDefer() {
+	t := &fcolN{}
+	defer t.in.mu.Unlock() // +checklocksfail=already unlocked
+	t.in.v = 1
+}
+
+type fcolH struct {
+	mu sync.Mutex
+	g  int64 // +checklocks:mu
+	v  int   // +checklocks:mu
+}
+
+// +checklocksignore
+func fcolHelperStore(h *fcolH) { atomic.StoreInt64(&h.g, 0) }
+
+func fcolHelperAtomic() {
+	h := &fcolH{}
+	fcolHelperStore(h)
+	h.v = 1
+}
+
+// +checklocks:t.mu
+func fcolNeedMu(t *gT) {}
+
+func fcolDeferNeed() {
+	t := &gT{}
+	defer t.mu.Unlock() // +checklocksfail=already unlocked
+	fcolNeedMu(t)
+}
+
+type fcolGLT struct {
+	outer sync.Mutex
+	mu    sync.Mutex // +checklocks:outer
+}
+
+func fcolDeferGuardedLock() {
+	g := &fcolGLT{}
+	defer g.mu.Unlock()
+	g.mu.Lock()
+}
+
+func fcolAtomicGuarded() {
+	t := &fcolT{}
+	atomic.StoreInt64(&t.g, 0)
+	t.g = 1
+}
+
+var fcolRMs []*fcolRMutex
+
+type fcolRMutex struct{ m sync.Mutex }
+
+// +checklocksignore
+func (r *fcolRMutex) Lock() {
+	fcolRMs = append(fcolRMs, r)
+	r.m.Lock()
+}
+
+// +checklocksignore
+func (r *fcolRMutex) Unlock() { r.m.Unlock() }
+
+func fcolRegMutex() {
+	t := &fcolT{}
+	t.rm.Lock()
+	t.rm.Unlock()
+	t.v = 1 // +checklocksfail=invalid field access
+}
+
+var fcolDPs []*fcolDPLk
+
+// +checklockslocktype
+type fcolDPLk struct{ m sync.Mutex }
+
+func (r *fcolDPLk) Lock() {
+	fcolDPs = append(fcolDPs, r)
+	r.m.Lock()
+}
+
+func (r *fcolDPLk) Unlock() { r.m.Unlock() }
+
+func fcolDeclPub() {
+	t := &fcolT{}
+	t.dp.Lock()
+	t.dp.Unlock()
+	t.v = 1
+}
+
+type fcolInner struct{ mu sync.Mutex }
+
+type fcolOuter struct{ in *fcolInner }
+
+var fcolSharedInner = &fcolInner{}
+
+// +checklocks:p.in.mu
+func fcolNeedInner(p *fcolOuter) {}
+
+func fcolInnerLock() {
+	p := &fcolOuter{}
+	p.in = fcolSharedInner
+	fcolNeedInner(p) // +checklocksfail=must hold
 }

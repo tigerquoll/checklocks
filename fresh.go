@@ -526,21 +526,9 @@ func (pc *passContext) escapesOf(v ssa.Value, field int, guarded bool, forExport
 	for _, ref := range *refs {
 		switch x := ref.(type) {
 		case *ssa.FieldAddr:
-			// A pointer into the object. Where it goes publishes that field, not the object,
-			// unless it becomes a number, or an unsafe.Pointer used for more than a cast back or a compare (see Convert).
-			f := field
-			if f == allFields {
-				f = x.Field
-			}
-			g := guarded
-			if fieldObj, ok := findField(x.X.Type(), x.Field); !ok {
-				g = true
-			} else {
-				var lgf lockGuardFacts
-				pc.importLockGuardFacts(fieldObj, &lgf)
-				g = g || len(lgf.GuardedBy) > 0
-			}
-			out = append(out, pc.escapesOf(x, f, g, forExport, unpublished, seen)...)
+			// A field address publishes the whole object, except to the calls exemptFieldCall
+			// lists: they keep no receiver, and a declared lock type is trusted by declaration.
+			out = append(out, pc.escapesOf(x, allFields, guarded, forExport, unpublished, seen)...)
 		case *ssa.IndexAddr:
 			out = append(out, pc.escapesOf(x, field, guarded, forExport, unpublished, seen)...)
 		case *ssa.ChangeType:
@@ -623,7 +611,9 @@ func (pc *passContext) escapesOf(v ssa.Value, field int, guarded bool, forExport
 		case *ssa.Go:
 			escape(x)
 		case *ssa.Defer:
-			escape(x)
+			if !pc.exemptFieldCall(x, v) {
+				escape(x)
+			}
 		case *ssa.Return:
 			// The caller can hand the value on, so a function returning its parameter publishes it,
 			// and a goroutine started before the return can race with whoever receives it.
@@ -634,6 +624,9 @@ func (pc *passContext) escapesOf(v ssa.Value, field int, guarded bool, forExport
 				}
 			}
 		case ssa.CallInstruction:
+			if pc.exemptFieldCall(x, v) {
+				continue
+			}
 			if pc.callPublishes(x, v) {
 				// unsafe.Slice and unsafe.String span the fields after the one named.
 				if b, ok := x.Common().Value.(*ssa.Builtin); ok && (b.Name() == "Slice" || b.Name() == "String") && len(x.Common().Args) > 0 && x.Common().Args[0] == v {
@@ -817,6 +810,62 @@ func (pc *passContext) callPublishes(call ssa.CallInstruction, v ssa.Value) bool
 		}
 	}
 	return published
+}
+
+// exemptFieldCall reports whether a direct or deferred call keeps nothing of the field
+// address v it takes as its first argument: a lock operation on that lock, or a listed
+// sync or sync/atomic method or sync/atomic function.
+func (pc *passContext) exemptFieldCall(call ssa.CallInstruction, v ssa.Value) bool {
+	x, ok := v.(*ssa.FieldAddr)
+	if !ok {
+		return false
+	}
+	common := call.Common()
+	fn, ok := common.Value.(*ssa.Function)
+	if !ok || len(common.Args) == 0 || common.Args[0] != x {
+		return false
+	}
+	for _, arg := range common.Args[1:] {
+		if arg == x {
+			return false
+		}
+	}
+	if origin := fn.Origin(); origin != nil {
+		fn = origin
+	}
+	name := fn.Name()
+	recv := fn.Signature.Recv()
+	if recv == nil {
+		obj := fn.Object()
+		return obj != nil && obj.Pkg() != nil && obj.Pkg().Path() == "sync/atomic" && obj.Exported()
+	}
+	recvNamed, ok := namedOf(recv.Type())
+	if !ok || recvNamed.Obj().Pkg() == nil {
+		return false
+	}
+	recvPkg, recvType := recvNamed.Obj().Pkg().Path(), recvNamed.Obj().Name()
+	switch {
+	case lockOpName(name) != opNone || name == "TryLock" || name == "TryRLock":
+		fieldType := x.Type().Underlying().(*types.Pointer).Elem()
+		if named, ok := namedOf(fieldType); ok && named.Origin().Obj().Pkg() != nil && named.Origin().Obj().Pkg().Path() == "sync" {
+			return true
+		}
+		_, declared := lockPrimitiveIn(pc.pass, fieldType)
+		return declared
+	case recvPkg == "sync/atomic":
+		switch name {
+		case "Load", "Store", "Swap", "CompareAndSwap", "Add", "And", "Or":
+			return true
+		}
+	case recvPkg == "sync":
+		switch recvType + "." + name {
+		case "WaitGroup.Add", "WaitGroup.Done", "WaitGroup.Wait", "Once.Do",
+			"Map.Load", "Map.Store", "Map.LoadOrStore", "Map.LoadAndDelete", "Map.Delete", "Map.Swap",
+			"Map.CompareAndSwap", "Map.CompareAndDelete", "Map.Range", "Map.Clear":
+			return true
+		}
+	}
+	return false
 }
 
 // blockReachability returns, for every block, the blocks control can get to from it.
