@@ -1083,8 +1083,8 @@ func (pc *passContext) derivationRoot(v ssa.Value) bool {
 }
 
 // onlyFilledIn reports whether v, and every field or array element address taken from it, is
-// only stored into, loaded through or compared. v itself may also be returned.
-// A returned field or element address is rejected only by deriveReturnsFresh's one-result gate.
+// only stored into, loaded through, compared or returned. A returned field or element address is
+// refused by deriveReturnsFresh's derivationRoot check, which sees it only because of the one-result gate.
 func onlyFilledIn(v ssa.Value) bool {
 	refs := v.Referrers()
 	if refs == nil {
