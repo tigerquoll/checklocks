@@ -732,12 +732,13 @@ freshness.
     constructor still treats a field address as publishing only that field, except as a
     handle (above).
 *   A field address passed on as a typed pointer and cast back to its container in
-    the callee, merged from two paths before it is converted, or handed to
-    `unsafe.Slice` or `unsafe.String`, still publishes only that field. An access
-    through a pointer cast back to the container is checked against the field the
-    cast started from, not the field accessed. A field address cast to a different pointer type of the same
+    the callee, or merged from two paths before it is converted, still publishes
+    only that field. A field address cast to a different pointer type of the same
     size (for an atomic on a named integer, say) is treated as a handle on the
-    object.
+    object. An access through a field address cast to the container's type counts
+    every escape of the object, so publishing one field (`&t.n`) makes a later
+    `(*T)(unsafe.Pointer(&t.mu)).v` access report (a known false report on a shape
+    with no tree row).
 
 ### Derived exclusions
 

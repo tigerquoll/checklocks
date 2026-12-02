@@ -151,6 +151,10 @@ type escapePoint struct {
 // publishing the whole object would leave nothing fresh anywhere.
 const allFields = -1
 
+// castField is freshRootOf's result for a pointer cast back to a different type than the
+// field address it came from: every escape of the root counts. Never stored in an escapePoint.
+const castField = -2
+
 // freshState is what a function knows about the objects under construction in it.
 type freshState struct {
 	// escapes are the points at which each root stops being unpublished.
@@ -175,12 +179,14 @@ func (fs *freshState) isFreshAt(v ssa.Value, at ssa.Instruction, field int) bool
 	if !fs.roots[root] {
 		return false
 	}
-	if rootField != allFields {
+	anyField := holdsSeveralObjects(root)
+	if rootField == castField {
+		anyField = true
+	} else if rootField != allFields {
 		// The access is through a pointer into the object, so it is the field that
 		// pointer names that has to be unpublished, not the one named here.
 		field = rootField
 	}
-	anyField := holdsSeveralObjects(root)
 	for _, e := range fs.escapes[root] {
 		if !anyField && e.field != allFields && e.field != field {
 			continue
@@ -268,14 +274,27 @@ func (fs *freshState) canReach(from, to ssa.Instruction) bool {
 }
 
 // freshRootOf unwraps a value to the root it is derived from, and the field that was
-// traversed to get there, if any. Of a chain of fields that is the outermost.
+// traversed to get there, if any. Of a chain of fields that is the outermost. A cast back to
+// another type than the field address gives castField.
 //
 // A load is deliberately not unwrapped. Reading a pointer out of a local variable produces
 // the object it points AT, which has nothing to do with where the pointer was kept, and
 // treating the two as one would call an object fresh because the variable holding it is.
 func freshRootOf(v ssa.Value) (ssa.Value, int) {
 	field := allFields
+	var castTo types.Type
+	wide := false
 	for {
+		if castTo != nil {
+			switch v.(type) {
+			case *ssa.Convert, *ssa.ChangeType:
+			default:
+				if !types.Identical(castTo, v.Type()) {
+					wide = true
+				}
+				castTo = nil
+			}
+		}
 		switch x := v.(type) {
 		case *ssa.FieldAddr:
 			field = x.Field
@@ -286,21 +305,35 @@ func freshRootOf(v ssa.Value) (ssa.Value, int) {
 		case *ssa.ChangeType:
 			v = x.X
 		case *ssa.Convert:
+			if b, ok := coreUnderlying(x.X.Type()).(*types.Basic); ok && b.Kind() == types.UnsafePointer && castTo == nil {
+				if _, ok := coreUnderlying(x.Type()).(*types.Pointer); ok {
+					castTo = x.Type()
+				}
+			}
 			v = x.X
 		case *ssa.IndexAddr:
 			// An element of an array held in an object is part of that object; a slice's
 			// backing array is a separate one.
 			if !isArrayPointer(x.X.Type()) {
+				if wide {
+					return v, castField
+				}
 				return v, field
 			}
 			v = x.X
 		case *ssa.Extract:
 			// A reference result of a call is a view of the call's one object.
 			if !isReferenceResult(x.Type()) {
+				if wide {
+					return v, castField
+				}
 				return v, field
 			}
 			v = x.Tuple
 		default:
+			if wide {
+				return v, castField
+			}
 			return v, field
 		}
 	}
@@ -599,6 +632,11 @@ func (pc *passContext) escapesOf(v ssa.Value, field int, guarded bool, forExport
 			}
 		case ssa.CallInstruction:
 			if pc.callPublishes(x, v) {
+				// unsafe.Slice and unsafe.String span the fields after the one named.
+				if b, ok := x.Common().Value.(*ssa.Builtin); ok && (b.Name() == "Slice" || b.Name() == "String") && len(x.Common().Args) > 0 && x.Common().Args[0] == v {
+					out = append(out, escapePoint{inst: x, field: allFields, guarded: guarded})
+					continue
+				}
 				escape(x)
 			}
 		case ssa.Instruction:
@@ -918,7 +956,7 @@ func (pc *passContext) freshAtContract(fs *freshState, v ssa.Value, at ssa.Instr
 	}
 	root, rootField := freshRootOf(v)
 	for _, e := range fs.escapes[root] {
-		if rootField != allFields && e.field != allFields && e.field != rootField {
+		if rootField >= 0 && e.field != allFields && e.field != rootField {
 			continue
 		}
 		if pc.publishesObject(e) && fs.escapeReaches(root, e, at) {

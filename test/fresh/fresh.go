@@ -2961,3 +2961,136 @@ func ufldCmp() {
 	}
 	t.v = 2
 }
+
+type fslT struct {
+	mu sync.Mutex
+	n  int64
+	b  [8]byte
+	v  int // +checklocks:mu
+}
+
+type fslIn struct {
+	mu  sync.Mutex
+	pad int
+	x   int // +checklocks:mu
+}
+
+type fslOut struct {
+	in fslIn
+}
+
+type fslHolder struct {
+	mu sync.Mutex
+	in fslIn
+}
+
+type fslArg struct {
+	mu sync.Mutex
+	n  int64
+	v  int // +checklocks:mu
+}
+
+var (
+	fslSliceSink []int64
+	fslStrSink   string
+	fslPtrSink   *int
+	fslMuSink    *sync.Mutex
+	fslInSink    *fslIn
+)
+
+func fslSlice() {
+	t := &fslT{}
+	fslSliceSink = unsafe.Slice(&t.n, 4)
+	t.v = 2 // +checklocksfail=invalid field access
+}
+
+func fslStr() {
+	t := &fslT{}
+	fslStrSink = unsafe.String(&t.b[0], 8)
+	t.v = 2 // +checklocksfail=invalid field access
+}
+
+func fslBack() {
+	t := &fslT{}
+	fslPtrSink = &t.v
+	q := (*fslT)(unsafe.Pointer(&t.mu))
+	q.v = 2 // +checklocksfail=invalid field access
+}
+
+func fslUintptr() {
+	t := &fslT{}
+	fslPtrSink = &t.v
+	q := (*fslT)(unsafe.Pointer(uintptr(unsafe.Pointer(&t.mu))))
+	q.v = 2 // +checklocksfail=invalid field access
+}
+
+func fslProbeAbove() {
+	h := &fslHolder{}
+	fslInSink = &h.in
+	q := (*fslHolder)(unsafe.Pointer(&h.mu))
+	p := &q.in
+	p.x = 2 // +checklocksfail=invalid field access
+}
+
+// +checklocksreturnsfresh
+func fslProbeRetV() *fslT {
+	t := &fslT{}
+	fslPtrSink = &t.v
+	return (*fslT)(unsafe.Pointer(&t.mu)) // +checklocksfail=returns an object that is not fresh
+}
+
+func fslArgSlice(p *fslArg) { fslSliceSink = unsafe.Slice(&p.n, 2) }
+
+func fslArgCaller() {
+	a := &fslArg{}
+	fslArgSlice(a)
+	a.v = 2 // +checklocksfail=invalid field access
+}
+
+func fslProbeInner() {
+	o := &fslOut{}
+	fslInSink = &o.in
+	q := (*fslIn)(unsafe.Pointer(&o.in.mu))
+	q.x = 2 // +checklocksfail=invalid field access
+}
+
+func fslProbeAboveMu() {
+	h := &fslHolder{}
+	fslMuSink = &h.mu
+	q := (*fslHolder)(unsafe.Pointer(&h.mu))
+	p := &q.in
+	p.x = 2 // +checklocksfail=invalid field access
+}
+
+func fslProbeMu() {
+	t := &fslT{}
+	fslMuSink = &t.mu
+	q := (*fslT)(unsafe.Pointer(&t.mu))
+	q.v = 2 // +checklocksfail=invalid field access
+}
+
+// +checklocksreturnsfresh
+func fslProbeRetMu() *fslT {
+	t := &fslT{}
+	fslMuSink = &t.mu
+	return (*fslT)(unsafe.Pointer(&t.mu)) // +checklocksfail=returns an object that is not fresh
+}
+
+func fslBackQuiet() {
+	t := &fslT{}
+	q := (*fslT)(unsafe.Pointer(&t.mu))
+	q.v = 2
+}
+
+func fslIdentQuiet() {
+	h := &fslHolder{}
+	fslMuSink = &h.mu
+	q := (*fslIn)(unsafe.Pointer(&h.in))
+	q.x = 2
+}
+
+func fslPrintln() {
+	t := &fslT{}
+	println(&t.n)
+	t.v = 2
+}
