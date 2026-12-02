@@ -29,8 +29,8 @@ import (
 )
 
 // classLock is a lock that carries something of its own, so that a constructor has a reason
-// to call a method ON THE LOCK. That call passes a pointer to the lock field, not to the
-// object holding it, which is what keeps the object unpublished across it.
+// to call a method ON THE LOCK. A lock operation on the object's own declared lock
+// does not publish it.
 //
 // +checklockslocktype
 type classLock struct {

@@ -666,7 +666,6 @@ code that can run after that point.
 | compared with `==` or `!=` (against an interface value, the conversion publishes it) | not published |
 | `go f(x)` where `f` declares `x` `+checklocksfresh` | reported if `x` is published before or after the `go` statement |
 | `&obj.field` taken and passed on | publishes the object, except to the calls named below |
-| a guarded field already published, at the return of a `+checklocksreturnsfresh` function, a `+checklocksfresh` argument or an elided lock precondition | published |
 | a deferred call | runs at the return, so every other publication the function records precedes it |
 
 Every case the table does not name publishes. An unknown callee — an interface

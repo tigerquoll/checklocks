@@ -32,7 +32,7 @@ import (
 const recordsModule = "github.com/tigerquoll/checklocks"
 
 // recordNotWalked is the sites the engine state's dump counts as not walked, per case: lock-primitive bodies.
-var recordNotWalked = map[string]int{"checklocks": 5, "fresh": 2, "lockgap": 2, "lockorder": 6, "locktype": 6}
+var recordNotWalked = map[string]int{"checklocks": 5, "fresh": 9, "lockgap": 2, "lockorder": 6, "locktype": 6}
 
 type recordsRun struct {
 	rows []string
