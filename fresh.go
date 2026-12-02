@@ -494,7 +494,7 @@ func (pc *passContext) escapesOf(v ssa.Value, field int, guarded bool, forExport
 		switch x := ref.(type) {
 		case *ssa.FieldAddr:
 			// A pointer into the object. Where it goes publishes that field, not the object,
-			// unless it is turned into a number (see Convert).
+			// unless it becomes a number or an unsafe.Pointer kept for more (see Convert).
 			f := field
 			if f == allFields {
 				f = x.Field
@@ -521,6 +521,24 @@ func (pc *passContext) escapesOf(v ssa.Value, field int, guarded bool, forExport
 			// Pointer arithmetic on a number recovers the whole object from a field address.
 			if b, ok := coreUnderlying(x.Type()).(*types.Basic); ok && b.Info()&(types.IsInteger|types.IsFloat) != 0 {
 				f = allFields
+			} else if _, isPtr := coreUnderlying(x.X.Type()).(*types.Pointer); ok && isPtr && field != allFields && b.Kind() == types.UnsafePointer {
+				// The unsafe.Pointer can be turned back into the container unless it only
+				// goes straight back to the field's own type.
+				if refs := x.Referrers(); refs != nil {
+					for _, r := range *refs {
+						switch u := r.(type) {
+						case *ssa.Convert:
+							if types.Identical(u.Type(), x.X.Type()) {
+								continue
+							}
+						case *ssa.BinOp:
+							if u.Op == token.EQL || u.Op == token.NEQ {
+								continue
+							}
+						}
+						f = allFields
+					}
+				}
 			}
 			out = append(out, pc.escapesOf(x, f, g, forExport, unpublished, seen)...)
 		case *ssa.Extract:

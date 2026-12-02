@@ -665,8 +665,8 @@ code that can run after that point.
 | passed to a function that returns it (`func id(t *T) *T { return t }`) | published |
 | compared with `==` or `!=` (against an interface value, the conversion publishes it) | not published |
 | `go f(x)` where `f` declares `x` `+checklocksfresh` | reported if `x` is published before or after the `go` statement |
-| `&obj.field` taken and passed on | publishes that field, not the object |
-| `&obj.inner` of a nested struct or array value holding a guarded field outside a lock, passed on, also as an `unsafe.Pointer` | publishes that field here; the object, to callers and at the sites in the next row |
+| `&obj.field` taken and passed on | publishes that field, not the object, except as a handle (below) |
+| `&obj.inner` of a nested struct or array value holding a guarded field outside a lock, passed on, also as an `unsafe.Pointer` that is only converted straight back or compared | publishes that field here; the object, to callers and at the sites in the next row |
 | a guarded field already published, at the return of a `+checklocksreturnsfresh` function, a `+checklocksfresh` argument or an elided lock precondition | published |
 | a deferred call | runs at the return, so every other publication the function records precedes it |
 
@@ -677,8 +677,10 @@ given, so the failure mode of not knowing is a report rather than a silence.
 Two of those need a word. **Taking the address of a field is not a handle on the
 object**: a goroutine holding `&q.lock` can lock the queue and cannot read
 `q.name`, and since taking the lock's address is what every lock call does, the
-opposite rule would leave nothing fresh anywhere. A field address turned into an
-integer or float is a handle on the object, since pointer arithmetic recovers it.
+opposite rule would leave nothing fresh anywhere. A field address turned
+into an integer or float, or into an `unsafe.Pointer` used for anything other than
+converting straight back to the same pointer type or comparing, is a handle on the
+object, since it can be turned back into the container.
 **Publishing into a guarded container** is safe exactly as long as the lock is held. The analysis does not
 end it at the release, so an unguarded write after the `Unlock` in the same
 function is not reported (see Limits). A callee that inserts its argument into a
@@ -727,11 +729,13 @@ freshness.
 *   A constructor that calls anything on its object, converts it, or hands out any
     part of it is not derived, so its callers keep their reports. Nor is one whose
     result is merged from two paths or converted to a named pointer type. An annotated
-    constructor still treats a field address as publishing only that field.
-*   A field address is followed back to its container only when it is turned into
-    an integer or float. Kept as an `unsafe.Pointer`, cast back to the container
-    (`(*T)(unsafe.Pointer(&t.mu))`), moved with `unsafe.Add`, or read as bits
-    through another pointer, it still publishes only that field.
+    constructor still treats a field address as publishing only that field, except as a
+    handle (above).
+*   A field address passed on as a typed pointer and cast back to its container in
+    the callee, or merged from two paths before it is converted, still publishes
+    only that field. A field address cast to a different pointer type of the same
+    size (for an atomic on a named integer, say) is treated as a handle on the
+    object.
 
 ### Derived exclusions
 

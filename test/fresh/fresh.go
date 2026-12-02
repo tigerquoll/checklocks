@@ -2885,3 +2885,79 @@ func silCh101(t *gT) { silCh102(t) }
 func silCh102(t *gT) { silCh103(t) }
 func silCh103(t *gT) { silCh104(t) }
 func silCh104(t *gT) { silChainSink = t }
+
+var (
+	ufldSinkT   *gT
+	ufldSinkU   unsafe.Pointer
+	ufldSinkMu  *sync.Mutex
+	ufldSink    uintptr
+	ufldSinkI64 *int64
+	ufldSinkArr *[2]int64
+)
+
+func ufldKeep(p *gT)             { ufldSinkT = p }
+func ufldKeepU(p unsafe.Pointer) { ufldSinkU = p }
+func ufldStashI64(p *int64)      { ufldSinkI64 = p }
+
+func ufldCast() {
+	t := &gT{}
+	p := (*gT)(unsafe.Pointer(&t.mu))
+	ufldKeep(p)
+	t.v = 2 // +checklocksfail=invalid field access
+}
+
+func ufldAdd() {
+	t := &gT{}
+	ufldKeepU(unsafe.Add(unsafe.Pointer(&t.mu), 0))
+	t.v = 2 // +checklocksfail=invalid field access
+}
+
+func ufldPass() {
+	t := &gT{}
+	ufldKeepU(unsafe.Pointer(&t.mu))
+	t.v = 2 // +checklocksfail=invalid field access
+}
+
+func ufldBits() {
+	t := &gT{}
+	p := unsafe.Pointer(&t.mu)
+	ufldSink = *(*uintptr)(unsafe.Pointer(&p))
+	t.v = 2 // +checklocksfail=invalid field access
+}
+
+func ufldMixed() {
+	t := &gT{}
+	p := unsafe.Pointer(&t.mu)
+	ufldSinkMu = (*sync.Mutex)(p)
+	ufldKeepU(p)
+	t.v = 2 // +checklocksfail=invalid field access
+}
+
+func ufldRound() {
+	s := &silN{}
+	ufldSinkArr = (*[2]int64)(unsafe.Pointer((*int64)(unsafe.Pointer(&s.n))))
+	s.v = 2 // +checklocksfail=invalid field access
+}
+
+// +checklocksreturnsfresh
+func ufldCtor() *gT {
+	t := &gT{}
+	ufldKeepU(unsafe.Pointer(&t.mu))
+	return t // +checklocksfail=returns an object that is not fresh
+}
+
+func ufldStayI64() {
+	s := &silN{}
+	ufldStashI64((*int64)(unsafe.Pointer(&s.n)))
+	s.v = 2
+}
+
+func ufldCmp() {
+	t := &gT{}
+	u := &gT{}
+	p := unsafe.Pointer(&t.mu)
+	if p != unsafe.Pointer(&u.mu) {
+		ufldSinkMu = (*sync.Mutex)(p)
+	}
+	t.v = 2
+}
