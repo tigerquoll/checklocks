@@ -494,7 +494,7 @@ func (pc *passContext) escapesOf(v ssa.Value, field int, guarded bool, forExport
 		switch x := ref.(type) {
 		case *ssa.FieldAddr:
 			// A pointer into the object. Where it goes publishes that field, not the object,
-			// unless it becomes a number or an unsafe.Pointer kept for more (see Convert).
+			// unless it becomes a number, or an unsafe.Pointer used for more than a cast back or a compare (see Convert).
 			f := field
 			if f == allFields {
 				f = x.Field
@@ -522,8 +522,8 @@ func (pc *passContext) escapesOf(v ssa.Value, field int, guarded bool, forExport
 			if b, ok := coreUnderlying(x.Type()).(*types.Basic); ok && b.Info()&(types.IsInteger|types.IsFloat) != 0 {
 				f = allFields
 			} else if _, isPtr := coreUnderlying(x.X.Type()).(*types.Pointer); ok && isPtr && field != allFields && b.Kind() == types.UnsafePointer {
-				// The unsafe.Pointer can be turned back into the container unless it only
-				// goes straight back to the field's own type.
+				// The unsafe.Pointer can be turned back into the container unless it is only
+				// converted straight back to the field's own type or compared.
 				if refs := x.Referrers(); refs != nil {
 					for _, r := range *refs {
 						switch u := r.(type) {
