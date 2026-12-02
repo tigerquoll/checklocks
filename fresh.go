@@ -133,27 +133,7 @@ const maxPublishRounds = 100
 type escapePoint struct {
 	// inst is where it happens.
 	inst ssa.Instruction
-
-	// field is the field made reachable, or allFields when the whole object is. For a
-	// chain of fields it is the outermost, the one directly in the root.
-	field int
-
-	// guarded is set when a field on the path to the escape, or one held by value in what
-	// escapes, is lock guarded, or a field on the path cannot be resolved.
-	guarded bool
 }
-
-// allFields means the escape publishes the object itself rather than a pointer into it.
-//
-// The distinction matters because a pointer to a field is not a handle on the object that
-// contains it: a goroutine holding &q.mu can lock the queue and cannot read q.name. Taking
-// the address of the lock is what every lock call does, so treating an interior pointer as
-// publishing the whole object would leave nothing fresh anywhere.
-const allFields = -1
-
-// castField is freshRootOf's result when a pointer is cast through unsafe.Pointer to another type
-// than the value it was converted from: every escape of the root counts. Never stored in an escapePoint.
-const castField = -2
 
 // freshState is what a function knows about the objects under construction in it.
 type freshState struct {
@@ -171,26 +151,15 @@ type freshState struct {
 }
 
 // isFreshAt reports whether a value is still unpublished at an instruction.
-func (fs *freshState) isFreshAt(v ssa.Value, at ssa.Instruction, field int) bool {
+func (fs *freshState) isFreshAt(v ssa.Value, at ssa.Instruction) bool {
 	if fs == nil || at == nil {
 		return false
 	}
-	root, rootField := freshRootOf(v)
+	root := freshRootOf(v)
 	if !fs.roots[root] {
 		return false
 	}
-	anyField := holdsSeveralObjects(root)
-	if rootField == castField {
-		anyField = true
-	} else if rootField != allFields {
-		// The access is through a pointer into the object, so it is the field that
-		// pointer names that has to be unpublished, not the one named here.
-		field = rootField
-	}
 	for _, e := range fs.escapes[root] {
-		if !anyField && e.field != allFields && e.field != field {
-			continue
-		}
 		if fs.escapeReaches(root, e, at) {
 			return false
 		}
@@ -273,68 +242,37 @@ func (fs *freshState) canReach(from, to ssa.Instruction) bool {
 	return fs.reaches[fb][tb]
 }
 
-// freshRootOf unwraps a value to the root it is derived from, and the field that was
-// traversed to get there, if any. Of a chain of fields that is the outermost. A cast through
-// unsafe.Pointer to a type other than the one it started from gives castField.
+// freshRootOf unwraps a value to the root it is derived from.
 //
 // A load is deliberately not unwrapped. Reading a pointer out of a local variable produces
 // the object it points AT, which has nothing to do with where the pointer was kept, and
 // treating the two as one would call an object fresh because the variable holding it is.
-func freshRootOf(v ssa.Value) (ssa.Value, int) {
-	field := allFields
-	var castTo types.Type
-	wide := false
+func freshRootOf(v ssa.Value) ssa.Value {
 	for {
-		if castTo != nil {
-			switch v.(type) {
-			case *ssa.Convert, *ssa.ChangeType:
-			default:
-				if !types.Identical(castTo, v.Type()) {
-					wide = true
-				}
-				castTo = nil
-			}
-		}
 		switch x := v.(type) {
 		case *ssa.FieldAddr:
-			field = x.Field
 			v = x.X
 		case *ssa.Field:
-			field = x.Field
 			v = x.X
 		case *ssa.ChangeType:
 			v = x.X
 		case *ssa.Convert:
-			if b, ok := coreUnderlying(x.X.Type()).(*types.Basic); ok && b.Kind() == types.UnsafePointer && castTo == nil {
-				if _, ok := coreUnderlying(x.Type()).(*types.Pointer); ok {
-					castTo = x.Type()
-				}
-			}
 			v = x.X
 		case *ssa.IndexAddr:
 			// An element of an array held in an object is part of that object; a slice's
 			// backing array is a separate one.
 			if !isArrayPointer(x.X.Type()) {
-				if wide {
-					return v, castField
-				}
-				return v, field
+				return v
 			}
 			v = x.X
 		case *ssa.Extract:
 			// A reference result of a call is a view of the call's one object.
 			if !isReferenceResult(x.Type()) {
-				if wide {
-					return v, castField
-				}
-				return v, field
+				return v
 			}
 			v = x.Tuple
 		default:
-			if wide {
-				return v, castField
-			}
-			return v, field
+			return v
 		}
 	}
 }
@@ -404,22 +342,6 @@ func isReferenceResult(t types.Type) bool {
 	return isPointerLike(t) && !isErrorType(t)
 }
 
-// holdsSeveralObjects reports whether v is a call returning two or more references that are
-// not errors. A field index means nothing across results of different types.
-func holdsSeveralObjects(v ssa.Value) bool {
-	tup, ok := v.Type().(*types.Tuple)
-	if !ok {
-		return false
-	}
-	n := 0
-	for i := 0; i < tup.Len(); i++ {
-		if isReferenceResult(tup.At(i).Type()) {
-			n++
-		}
-	}
-	return n >= 2
-}
-
 // isErrorType reports whether t is the predeclared error type.
 func isErrorType(t types.Type) bool {
 	return types.Identical(t, types.Universe.Lookup("error").Type())
@@ -476,7 +398,7 @@ func (pc *passContext) computeFresh(fn *ssa.Function, outer *freshState) *freshS
 		maps.Copy(view.roots, fs.roots)
 	}
 	for root := range fs.roots {
-		fs.escapes[root] = pc.escapesOf(root, allFields, false, false /* forExport */, view, make(map[ssa.Value]bool))
+		fs.escapes[root] = pc.escapesOf(root, false /* forExport */, view, make(map[ssa.Value]bool))
 	}
 	return fs
 }
@@ -504,7 +426,7 @@ func (pc *passContext) returnsFresh(common *ssa.CallCommon) bool {
 // itself needs: whether the value is reachable by another goroutine once this function
 // returns. The two differ for a publication into a container the function holds the lock
 // of, which is safe for the rest of the function.
-func (pc *passContext) escapesOf(v ssa.Value, field int, guarded bool, forExport bool, unpublished *freshState, seen map[ssa.Value]bool) []escapePoint {
+func (pc *passContext) escapesOf(v ssa.Value, forExport bool, unpublished *freshState, seen map[ssa.Value]bool) []escapePoint {
 	if seen[v] {
 		return nil
 	}
@@ -515,61 +437,25 @@ func (pc *passContext) escapesOf(v ssa.Value, field int, guarded bool, forExport
 	}
 	var out []escapePoint
 	escape := func(inst ssa.Instruction) {
-		g := guarded
-		if !g && field != allFields {
-			if p, ok := coreUnderlying(v.Type()).(*types.Pointer); ok {
-				g = pc.containsGuarded(p.Elem())
-			}
-		}
-		out = append(out, escapePoint{inst: inst, field: field, guarded: g})
+		out = append(out, escapePoint{inst: inst})
 	}
 	for _, ref := range *refs {
 		switch x := ref.(type) {
 		case *ssa.FieldAddr:
 			// A field address publishes the whole object, except to the calls exemptFieldCall
 			// lists: they keep no receiver, and a declared lock type is trusted by declaration.
-			out = append(out, pc.escapesOf(x, allFields, guarded, forExport, unpublished, seen)...)
+			out = append(out, pc.escapesOf(x, forExport, unpublished, seen)...)
 		case *ssa.IndexAddr:
-			out = append(out, pc.escapesOf(x, field, guarded, forExport, unpublished, seen)...)
+			out = append(out, pc.escapesOf(x, forExport, unpublished, seen)...)
 		case *ssa.ChangeType:
-			out = append(out, pc.escapesOf(x, field, guarded, forExport, unpublished, seen)...)
+			out = append(out, pc.escapesOf(x, forExport, unpublished, seen)...)
 		case *ssa.Convert:
-			p, fromPtr := coreUnderlying(x.X.Type()).(*types.Pointer)
-			to, toBasic := coreUnderlying(x.Type()).(*types.Basic)
-			g := guarded
-			if fromPtr && field != allFields {
-				g = g || pc.containsGuarded(p.Elem())
-			}
-			f := field
-			switch {
-			case toBasic && to.Info()&(types.IsInteger|types.IsFloat) != 0:
-				// Pointer arithmetic on a number recovers the whole object from a field address.
-				f = allFields
-			case toBasic && to.Kind() == types.UnsafePointer && fromPtr && field != allFields:
-				// The unsafe.Pointer can be turned back into the container unless it is only
-				// converted straight back to the field's own type or compared.
-				if refs := x.Referrers(); refs != nil {
-					for _, r := range *refs {
-						switch u := r.(type) {
-						case *ssa.Convert:
-							if types.Identical(u.Type(), x.X.Type()) {
-								continue
-							}
-						case *ssa.BinOp:
-							if u.Op == token.EQL || u.Op == token.NEQ {
-								continue
-							}
-						}
-						f = allFields
-					}
-				}
-			}
-			out = append(out, pc.escapesOf(x, f, g, forExport, unpublished, seen)...)
+			out = append(out, pc.escapesOf(x, forExport, unpublished, seen)...)
 		case *ssa.Extract:
 			// A reference result is a view of the call's object; any other
 			// component carries nothing of it.
 			if isReferenceResult(x.Type()) {
-				out = append(out, pc.escapesOf(x, field, guarded, forExport, unpublished, seen)...)
+				out = append(out, pc.escapesOf(x, forExport, unpublished, seen)...)
 			}
 		case *ssa.BinOp:
 			// A comparison yields a bool and hands the object to no one.
@@ -628,11 +514,6 @@ func (pc *passContext) escapesOf(v ssa.Value, field int, guarded bool, forExport
 				continue
 			}
 			if pc.callPublishes(x, v) {
-				// unsafe.Slice and unsafe.String span the fields after the one named.
-				if b, ok := x.Common().Value.(*ssa.Builtin); ok && (b.Name() == "Slice" || b.Name() == "String") && len(x.Common().Args) > 0 && x.Common().Args[0] == v {
-					out = append(out, escapePoint{inst: x, field: allFields, guarded: guarded})
-					continue
-				}
 				escape(x)
 			}
 		case ssa.Instruction:
@@ -642,43 +523,6 @@ func (pc *passContext) escapesOf(v ssa.Value, field int, guarded bool, forExport
 		}
 	}
 	return out
-}
-
-// containsGuarded reports whether a value of type t holds a lock guarded field, looking
-// through struct fields and array elements. A lock is not looked into: taking its address
-// is how it is locked.
-func (pc *passContext) containsGuarded(t types.Type) bool {
-	seen := make(map[*types.Named]bool)
-	var walk func(types.Type) bool
-	walk = func(t types.Type) bool {
-		if n, ok := types.Unalias(t).(*types.Named); ok {
-			if seen[n] {
-				return false
-			}
-			seen[n] = true
-		}
-		if isLockTypeIn(pc.pass, t) {
-			return false
-		}
-		switch u := t.Underlying().(type) {
-		case *types.Array:
-			return walk(u.Elem())
-		case *types.Struct:
-			for i := 0; i < u.NumFields(); i++ {
-				f := u.Field(i)
-				if isLockTypeIn(pc.pass, f.Type()) {
-					continue
-				}
-				var lgf lockGuardFacts
-				pc.importLockGuardFacts(f, &lgf)
-				if len(lgf.GuardedBy) > 0 || walk(f.Type()) {
-					return true
-				}
-			}
-		}
-		return false
-	}
-	return walk(t)
 }
 
 // protectedPublication reports whether a store into dst leaves the value unpublished for the
@@ -691,7 +535,7 @@ func (pc *passContext) protectedPublication(inst ssa.Instruction, dst ssa.Value,
 	}
 	// An unpublished container has no lock held on it, and its own publication would have to
 	// end the freshness of what is inside it, which this analysis does not track.
-	root, _ := freshRootOf(fa.X)
+	root := freshRootOf(fa.X)
 	if unpublished != nil && unpublished.roots[root] {
 		return false
 	}
@@ -943,15 +787,8 @@ func (pc *passContext) computePublishes(fn *ssa.Function) bool {
 		if !isPointerLike(param.Type()) && !isHandle {
 			continue
 		}
-		_, isStruct := resolveStruct(param.Type())
-		for _, e := range pc.escapesOf(param, allFields, false, true /* forExport */, nil, make(map[ssa.Value]bool)) {
-			// A parameter that is not a pointer to a struct has no fields to tell apart, so
-			// any escape from it publishes it.
-			if isStruct && !pc.publishesObject(e) {
-				continue
-			}
+		if len(pc.escapesOf(param, true /* forExport */, nil, make(map[ssa.Value]bool))) > 0 {
 			ff.Publishes = append(ff.Publishes, i)
-			break
 		}
 	}
 	if len(ff.Publishes) == before {
@@ -959,17 +796,6 @@ func (pc *passContext) computePublishes(fn *ssa.Function) bool {
 	}
 	pc.pass.ExportObjectFact(obj, &ff)
 	return true
-}
-
-// publishesObject reports whether an escape makes the object itself reachable, rather than
-// one field of it.
-//
-// A pointer to a field is not a handle on the object, so passing one on says nothing about
-// the rest of it. It does say something about that field, which is why a path through a
-// guarded field counts: a goroutine holding the address of one can race with a write to it.
-// The lock itself is not a guarded field, which is what lets a constructor take its own lock.
-func (pc *passContext) publishesObject(e escapePoint) bool {
-	return e.field == allFields || e.guarded
 }
 
 // seedPublishes records that a function's body is available to be analyzed, which is what
@@ -999,25 +825,6 @@ func isPointerLike(t types.Type) bool {
 	return false
 }
 
-// freshAtContract is isFreshAt for a site that vouches for an object on someone else's
-// behalf: an escape of any guarded field ends freshness there as well. For a pointer into
-// the object only that field's escapes count, and for a cast pointer every escape, as in isFreshAt.
-func (pc *passContext) freshAtContract(fs *freshState, v ssa.Value, at ssa.Instruction, field int) bool {
-	if !fs.isFreshAt(v, at, field) {
-		return false
-	}
-	root, rootField := freshRootOf(v)
-	for _, e := range fs.escapes[root] {
-		if rootField >= 0 && e.field != allFields && e.field != rootField {
-			continue
-		}
-		if pc.publishesObject(e) && fs.escapeReaches(root, e, at) {
-			return false
-		}
-	}
-	return true
-}
-
 // checkFreshReturns checks a function that is declared or derived to return an unpublished
 // object. A call site trusts the fact, so it is verified here against the same rules that
 // decide freshness anywhere else.
@@ -1033,7 +840,7 @@ func (pc *passContext) checkFreshReturns(fn *ssa.Function) {
 	fs := pc.computeFresh(fn, nil)
 	// A parent's lock does not protect what is reachable through it after the return.
 	for root := range fs.roots {
-		fs.escapes[root] = pc.escapesOf(root, allFields, false, true /* forExport */, nil, make(map[ssa.Value]bool))
+		fs.escapes[root] = pc.escapesOf(root, true /* forExport */, nil, make(map[ssa.Value]bool))
 	}
 	multi := fn.Signature.Results().Len() > 1
 	notFresh := func(ret *ssa.Return) {
@@ -1061,13 +868,13 @@ func (pc *passContext) checkFreshReturns(fn *ssa.Function) {
 			}
 			// A caller cannot tie a result to the argument it came from.
 			if multi {
-				root, _ := freshRootOf(res)
+				root := freshRootOf(res)
 				if _, ok := root.(*ssa.Parameter); ok {
 					notFresh(ret)
 					continue
 				}
 			}
-			if pc.freshAtContract(fs, res, ret, allFields) {
+			if fs.isFreshAt(res, ret) {
 				continue
 			}
 			notFresh(ret)
@@ -1210,32 +1017,13 @@ func (pc *passContext) computeFreshFacts(funcs []*ssa.Function) {
 // pointer into a slice resolves to the value it was indexed from.
 func unindexedRoot(v ssa.Value) ssa.Value {
 	for {
-		root, _ := freshRootOf(v)
+		root := freshRootOf(v)
 		ia, ok := root.(*ssa.IndexAddr)
 		if !ok {
 			return root
 		}
 		v = ia.X
 	}
-}
-
-// fieldIndexOf returns the index of the accessed field within the object it belongs to, or
-// allFields when it cannot be told, which is the safe answer: it asks about the object.
-func fieldIndexOf(accessObj types.Object, from ssa.Value) int {
-	v, ok := accessObj.(*types.Var)
-	if !ok {
-		return allFields
-	}
-	st, ok := resolveStruct(from.Type())
-	if !ok {
-		return allFields
-	}
-	for i := 0; i < st.NumFields(); i++ {
-		if st.Field(i) == v {
-			return i
-		}
-	}
-	return allFields
 }
 
 // freshArgument reports whether a call's lock precondition is held directly in the fields of
@@ -1254,17 +1042,12 @@ func (pc *passContext) freshArgument(wc *walkContext, site callSite, fg function
 	if pg.Index >= len(args) {
 		return false
 	}
-	field := allFields
-	for i, e := range pg.FieldList {
-		direct, ok := e.(*fieldStruct)
-		if !ok {
+	for _, e := range pg.FieldList {
+		if _, ok := e.(*fieldStruct); !ok {
 			return false
 		}
-		if i == 0 {
-			field = direct.Field
-		}
 	}
-	return pc.freshAtContract(wc.fresh, args[pg.Index], site.instr, field)
+	return wc.fresh.isFreshAt(args[pg.Index], site.instr)
 }
 
 // checkFreshArgs checks, at a call site, that what is passed to a parameter declared to
@@ -1289,7 +1072,7 @@ func (pc *passContext) checkFreshArgs(wc *walkContext, call ssa.CallInstruction,
 			continue
 		}
 		arg := common.Args[index]
-		fresh := pc.freshAtContract(wc.fresh, arg, call, allFields)
+		fresh := wc.fresh.isFreshAt(arg, call)
 		pc.decide(decisionAt{inst: call, pos: call.Pos(), context: wc.context}, freshArg, fresh, callee.Name(), index)
 		if fresh {
 			continue

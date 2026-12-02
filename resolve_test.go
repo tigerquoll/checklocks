@@ -165,9 +165,9 @@ func TestFreshRootOfCastExits(t *testing.T) {
 		{"viaExtract", func(v ssa.Value) bool { _, ok := v.(*ssa.Extract); return ok }},
 	} {
 		t.Run(tc.fn, func(t *testing.T) {
-			root, field := freshRootOf(fieldAddrOf(t, pkg.Func(tc.fn)))
-			if !tc.root(root) || field != castField {
-				t.Errorf("freshRootOf = %s (%T), field %d; want the %s root with castField", root.Name(), root, field, tc.fn)
+			root := freshRootOf(fieldAddrOf(t, pkg.Func(tc.fn)))
+			if !tc.root(root) {
+				t.Errorf("freshRootOf = %s (%T); want the %s root", root.Name(), root, tc.fn)
 			}
 		})
 	}

@@ -281,7 +281,7 @@ func (pc *passContext) checkGuards(wc *walkContext, inst almostInst, from ssa.Va
 	// say nothing here. Which objects those are, and up to which instruction, is worked
 	// out in fresh.go; both of the declarations that produce one are checked.
 	instr, ok := inst.(ssa.Instruction)
-	if ok && wc.fresh.isFreshAt(from, instr, fieldIndexOf(accessObj, from)) {
+	if ok && wc.fresh.isFreshAt(from, instr) {
 		return
 	}
 	where := decisionAt{inst: instr, pos: inst.Pos(), context: wc.context}
@@ -386,7 +386,7 @@ func (pc *passContext) checkGuards(wc *walkContext, inst almostInst, from ssa.Va
 
 	// Check inferred locks.
 	// A local object is not counted toward a hint, however late in its life it is accessed.
-	if root, _ := freshRootOf(from); accessObj.Pkg() == pc.pass.Pkg && !isAlloc(root) {
+	if root := freshRootOf(from); accessObj.Pkg() == pc.pass.Pkg && !isAlloc(root) {
 		pc.recordObservation(inst, from, accessObj, ls, guardsHeld)
 	}
 }
