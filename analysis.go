@@ -209,11 +209,17 @@ func (pc *passContext) atomicVerdict(inst ssa.Instruction, ar atomicRules) (chec
 }
 
 func resolveStruct(typ types.Type) (*types.Struct, bool) {
-	switch typ := typ.Underlying().(type) {
-	case *types.Struct:
-		return typ, true
-	case *types.Pointer:
-		return resolveStruct(typ.Elem())
+	var seen []types.Type
+	for !slices.Contains(seen, typ) {
+		seen = append(seen, typ)
+		switch u := typ.Underlying().(type) {
+		case *types.Struct:
+			return u, true
+		case *types.Pointer:
+			typ = u.Elem()
+		default:
+			return nil, false
+		}
 	}
 	return nil, false
 }

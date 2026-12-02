@@ -546,15 +546,18 @@ func (pc *passContext) escapesOf(v ssa.Value, field int, guarded bool, forExport
 		case *ssa.ChangeType:
 			out = append(out, pc.escapesOf(x, field, guarded, forExport, unpublished, seen)...)
 		case *ssa.Convert:
+			p, fromPtr := coreUnderlying(x.X.Type()).(*types.Pointer)
+			to, toBasic := coreUnderlying(x.Type()).(*types.Basic)
 			g := guarded
-			if p, ok := coreUnderlying(x.X.Type()).(*types.Pointer); ok && field != allFields {
+			if fromPtr && field != allFields {
 				g = g || pc.containsGuarded(p.Elem())
 			}
 			f := field
-			// Pointer arithmetic on a number recovers the whole object from a field address.
-			if b, ok := coreUnderlying(x.Type()).(*types.Basic); ok && b.Info()&(types.IsInteger|types.IsFloat) != 0 {
+			switch {
+			case toBasic && to.Info()&(types.IsInteger|types.IsFloat) != 0:
+				// Pointer arithmetic on a number recovers the whole object from a field address.
 				f = allFields
-			} else if _, isPtr := coreUnderlying(x.X.Type()).(*types.Pointer); ok && isPtr && field != allFields && b.Kind() == types.UnsafePointer {
+			case toBasic && to.Kind() == types.UnsafePointer && fromPtr && field != allFields:
 				// The unsafe.Pointer can be turned back into the container unless it is only
 				// converted straight back to the field's own type or compared.
 				if refs := x.Referrers(); refs != nil {
@@ -1048,7 +1051,7 @@ func (pc *passContext) deriveReturnsFresh(fn *ssa.Function) bool {
 		if c, isConst := res.(*ssa.Const); isConst && c.IsNil() {
 			continue
 		}
-		if !pc.derivationRoot(res) || !onlyFilledIn(res, true) {
+		if !pc.derivationRoot(res) || !onlyFilledIn(res) {
 			return false
 		}
 		someNonNil = true
@@ -1081,7 +1084,8 @@ func (pc *passContext) derivationRoot(v ssa.Value) bool {
 
 // onlyFilledIn reports whether v, and every field or array element address taken from it, is
 // only stored into, loaded through or compared. v itself may also be returned.
-func onlyFilledIn(v ssa.Value, top bool) bool {
+// A returned field or element address is rejected only by deriveReturnsFresh's one-result gate.
+func onlyFilledIn(v ssa.Value) bool {
 	refs := v.Referrers()
 	if refs == nil {
 		return true
@@ -1089,11 +1093,11 @@ func onlyFilledIn(v ssa.Value, top bool) bool {
 	for _, ref := range *refs {
 		switch x := ref.(type) {
 		case *ssa.FieldAddr:
-			if !onlyFilledIn(x, false) {
+			if !onlyFilledIn(x) {
 				return false
 			}
 		case *ssa.IndexAddr:
-			if !isArrayPointer(x.X.Type()) || !onlyFilledIn(x, false) {
+			if !isArrayPointer(x.X.Type()) || !onlyFilledIn(x) {
 				return false
 			}
 		case *ssa.Store:
@@ -1109,10 +1113,6 @@ func onlyFilledIn(v ssa.Value, top bool) bool {
 				return false
 			}
 		case *ssa.Return:
-			if !top {
-				return false
-			}
-		case *ssa.DebugRef:
 		default:
 			return false
 		}

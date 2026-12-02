@@ -124,3 +124,51 @@ func TestResolverRootsAtReceiver(t *testing.T) {
 		})
 	}
 }
+
+const castExitSrc = `package probe
+
+import "unsafe"
+
+type A struct{ x int }
+type B struct{ x, y int }
+
+func two() (*A, uintptr) { return nil, 0 }
+
+func viaSlice(s []A) *int {
+	p := (*B)(unsafe.Pointer(&s[0]))
+	return &p.y
+}
+
+func viaExtract() *int {
+	_, u := two()
+	p := (*B)(unsafe.Pointer(u))
+	return &p.y
+}
+`
+
+func TestFreshRootOfCastExits(t *testing.T) {
+	fset := token.NewFileSet()
+	f, err := parser.ParseFile(fset, "probe/x.go", castExitSrc, 0)
+	if err != nil {
+		t.Fatalf("parsing probe: %v", err)
+	}
+	pkg, _, err := ssautil.BuildPackage(&types.Config{Importer: importer.Default()}, fset,
+		types.NewPackage("probe", "probe"), []*ast.File{f}, ssa.BuilderMode(0))
+	if err != nil {
+		t.Fatalf("building probe: %v", err)
+	}
+	for _, tc := range []struct {
+		fn   string
+		root func(ssa.Value) bool
+	}{
+		{"viaSlice", func(v ssa.Value) bool { _, ok := v.(*ssa.IndexAddr); return ok }},
+		{"viaExtract", func(v ssa.Value) bool { _, ok := v.(*ssa.Extract); return ok }},
+	} {
+		t.Run(tc.fn, func(t *testing.T) {
+			root, field := freshRootOf(fieldAddrOf(t, pkg.Func(tc.fn)))
+			if !tc.root(root) || field != castField {
+				t.Errorf("freshRootOf = %s (%T), field %d; want the %s root with castField", root.Name(), root, field, tc.fn)
+			}
+		})
+	}
+}

@@ -3094,3 +3094,36 @@ func fslPrintln() {
 	println(&t.n)
 	t.v = 2
 }
+
+type hkLoop *hkLoop
+
+type hkPing *hkPong
+type hkPong *hkPing
+
+type hkGl[T any] *hkGl[T]
+
+var hkGlInst hkGl[int]
+
+// +checklocksreturnsfresh
+func newHkLoop() hkLoop {
+	return new(hkLoop)
+}
+
+func hkSelfLoop() hkLoop {
+	l := newHkLoop()
+	*l = l
+	return l
+}
+
+func hkPlainLoop() hkLoop {
+	l := newHkLoop()
+	return l
+}
+
+// +checklocksfresh:l
+func hkTakeLoop(l hkLoop) {}
+
+func useHkSelfLoop() {
+	hkTakeLoop(hkSelfLoop()) // +checklocksfail=requires an unpublished object
+	hkTakeLoop(hkPlainLoop())
+}
