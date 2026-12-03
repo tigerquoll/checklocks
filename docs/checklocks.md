@@ -284,6 +284,11 @@ func (g *Guard) Unlock() { g.mu.Unlock() }
 Whether the type behaves as a `Mutex` or an `RWMutex` is taken from the type
 itself: it has an `RLock` method or it does not.
 
+Declaring a type with `+checklockslocktype` says its locks behave as sync's do,
+including that one goroutine must not read-lock it twice. A lock recognised
+only by its name is not used by the
+[read-lock exclusion](derived-exclusions.md).
+
 ### Type alias annotations
 
 Types may declare aliases between locks that are structurally equivalent across

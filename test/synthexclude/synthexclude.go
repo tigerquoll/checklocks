@@ -80,7 +80,7 @@ func callSelfLockingRHeld(t *target) {
 	t.mu.RUnlock()
 }
 
-// The read lock excludes only a caller holding it for writing.
+// A method that read-locks on every path excludes a caller holding it in any mode.
 
 func callSelfRLockingUnlocked(t *target) int {
 	return t.selfRLocking()
@@ -89,13 +89,13 @@ func callSelfRLockingUnlocked(t *target) int {
 func callSelfRLockingRHeld(t *target) int {
 	t.mu.RLock()
 	defer t.mu.RUnlock()
-	return t.selfRLocking()
+	return t.selfRLocking() // +checklocksfail=must not hold t.mu (
 }
 
 func callSelfRLockingHeld(t *target) int {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	return t.selfRLocking() // +checklocksfail=must not hold
+	return t.selfRLocking() // +checklocksfail=must not hold t.mu (
 }
 
 // The derivation travels through callees.

@@ -23,9 +23,14 @@ func caller(t *target) {
 ```
 
 A method that takes the **write** lock excludes a caller holding it in any
-mode, unless it releases and retakes the lock (below). One that takes only the
-**read** lock excludes a caller holding it for writing, which is what
-`+checklocksexcludewrite` says.
+mode, unless it releases and retakes the lock (below). A method that read-locks
+its receiver's lock on every path, before doing anything the analysis cannot
+see, excludes a caller holding it in any mode too, reported as `must not hold
+t.mu`: one goroutine must not read-lock an RWMutex twice. Any other method that
+read-locks the lock excludes only a caller holding it for writing, which is what
+`+checklocksexcludewrite` says. A hand-written `+checklocksexcludewrite` is
+widened to any mode when the method takes the lock for writing, or read-locks it
+as above.
 
 The derivation travels: a method that reaches the lock through another method
 of the same receiver takes it too, resolved to a fixpoint over the package.
@@ -75,8 +80,16 @@ method while holding the lock is treated the same way.
 *   A lock on another object. Taking `other.mu` says nothing about the
     receiver's.
 *   A method carrying `+checklocksignore`.
-*   An exclusion already written by hand, which may be broader than the derived
-    one.
+*   An exclusion already written by hand is kept, apart from the widening
+    above.
+*   A read lock taken after something the analysis cannot see: a call to
+    another function, an interface method or another object's method, a `go`
+    statement, a channel send or receive, a blocking `select`, or a store to the
+    lock or the receiver. The rule also needs a pointer receiver, the lock held
+    by value in a field of it, of a `sync` or `+checklockslocktype` type, no
+    closure capturing the receiver, and no deferred call that could recover a
+    panic. Without all of these, a caller holding the lock for reading is not
+    reported.
 *   For a method whose lock use is only in goroutines it starts: a caller holding
     the lock that later waits for the goroutine, or read-locks behind it, is not
     reported.

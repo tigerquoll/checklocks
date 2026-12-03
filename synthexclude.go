@@ -52,9 +52,11 @@ type selfLock struct {
 	// fieldList is the traversal from the receiver to the lock.
 	fieldList fieldList
 
-	// exclusive is set when the method takes the lock for writing. A
-	// reader only excludes a caller holding it for writing.
+	// exclusive is set when the method takes the lock for writing.
 	exclusive bool
+
+	// mustRead is set when a reader takes the lock on every path.
+	mustRead bool
 }
 
 // synthesizeExcludes derives and exports the exclusions of the package's
@@ -66,6 +68,7 @@ func (pc *passContext) synthesizeExcludes(fns []*ssa.Function) {
 	rs := newResolver()
 	found := pc.selfLockFixpoint(rs, fns, false)
 	foundNoGo := pc.selfLockFixpoint(newResolver(), fns, true)
+	pc.markReadReach(fns, found)
 	kept := make(map[*ssa.Function]map[int]selfLock, len(found))
 	for fn, locks := range found {
 		kept[fn] = pc.withoutSpawnOnly(fn, locks, found, foundNoGo)
@@ -324,7 +327,7 @@ func (pc *passContext) planSynthesizedExcludes(fn *ssa.Function, locks map[int]s
 			}
 			if declared, dup := excluded[key]; dup {
 				info := lff.ExcludedOnEntry[declared]
-				if info.Exclusive && sl.exclusive {
+				if info.Exclusive && (sl.exclusive || sl.mustRead) {
 					info.Exclusive = false
 					lff.ExcludedOnEntry[declared] = info
 					changed = true
@@ -346,10 +349,9 @@ func (pc *passContext) planSynthesizedExcludes(fn *ssa.Function, locks map[int]s
 		}
 		lff.ExcludedOnEntry[name] = functionGuardInfo{
 			Resolver: guard,
-			// A writer excludes a caller holding the lock in any
-			// mode; a reader only excludes one holding it for
-			// writing.
-			Exclusive:   !sl.exclusive,
+			// A writer or an always-reader excludes a holder in any
+			// mode; other readers exclude a writing holder only.
+			Exclusive:   !sl.exclusive && !sl.mustRead,
 			ReadersOnly: readers[index],
 		}
 		created[index] = true

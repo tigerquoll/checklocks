@@ -47,6 +47,12 @@ literal it calls or defers in place or around its range-over-func loop body,
 carries `+lockorderignore` or `+lockblockingignore` respectively; see
 [Ignoring and forcing](reports.md#ignoring-and-forcing).
 
+## Conditional locking
+
+A lock taken and released under the same condition is still held after the join
+as far as the analysis can tell, so a call after it to a method that excludes
+the lock is reported, for a caller holding it in either mode.
+
 ## Unexported global locks
 
 An unexported global lock is enforceable only within the package that declares
