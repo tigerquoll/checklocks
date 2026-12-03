@@ -1,0 +1,68 @@
+# Known limits
+
+Part of the [checklocks documentation](../README.md#documentation).
+
+## When checklocks gives up
+
+A function whose lock states multiply past a bound is abandoned, not analyzed
+approximately. checklocks says so once, on the function's line, with one of:
+
+```
+checklocks gave up on this function: more than 40000 block walks
+checklocks gave up on this function: more than 64 lock states reach one block in a loop
+```
+
+The first counts every walk of a block in the function, the bodies of the
+function literals it calls included. The second counts the distinct lock states
+that reach one block inside a loop (or a `goto` cycle): sets of held locks, with
+their modes and assumed tags, aliases, the defers that matter and the values
+stored in some locals. The marker for a lock a loop dropped is not part of the
+count.
+
+When it gives up, checklocks drops every finding in that function and in the
+closures inside it, so a bug there is not reported. `lockorder` and
+`lockblocking` skip it too, and each prints its own row on the function's line:
+
+```
+lockorder skipped this function: checklocks gave up on it (more than 64 lock states reach one block in a loop)
+lockblocking skipped this function: checklocks gave up on it (more than 64 lock states reach one block in a loop)
+```
+
+A literal whose row comes from the function around it reads "checklocks gave
+up on the function around it" instead.
+
+A function literal that gave up gets its own row; the literals inside a function
+that gave up are skipped without one, except that the outermost literal an
+ignore does not cover, inside an ignored function that gave up, gets its own
+row. Callers of the function are still checked against its annotations; nothing
+the walk of its body found reaches them.
+
+To clear it, split the function so each loop holds fewer lock combinations,
+annotate its locks so more are declared on entry than discovered by the walk, or
+mark the function `+checklocksignore`, which says its body is not checked. A
+`+checklocksforce` on the function line silences the message too, and the
+findings are still dropped. Both clear checklocks' row only: `lockorder` and
+`lockblocking` print theirs unless the function, or the function around a
+literal it calls or defers in place or around its range-over-func loop body,
+carries `+lockorderignore` or `+lockblockingignore` respectively; see
+[Ignoring and forcing](reports.md#ignoring-and-forcing).
+
+## Unexported global locks
+
+An unexported global lock is enforceable only within the package that declares
+it. Export data does not carry unexported package-level variables, so the lock
+cannot be resolved elsewhere and the annotation is silently skipped at use sites
+in other packages. This holds for a guard on a field or a variable and for a
+`+checklocks` annotation on a function, which is not enforced for callers in
+other packages. Export the lock if cross-package enforcement is required.
+
+## Limits described with their analyzers
+
+*   Objects under construction: [Limits](construction.md#limits).
+*   The hierarchy check: [Scope](lockorder.md#scope).
+*   `lockblocking` through an interface or a function-valued field:
+    [lockblocking Scope](lockblocking.md#scope).
+*   Range-over-func bodies: the known false negative in
+    [Range-over-func bodies](checklocks.md#range-over-func-bodies).
+*   Comma-ok assertions:
+    [The comma-ok form, and what it costs](checklocks.md#the-comma-ok-form-and-what-it-costs).
