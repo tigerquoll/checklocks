@@ -12,12 +12,12 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-// Package lockorder checks that locks are acquired in the declared order.
+// The lockorder analyzer checks that locks are acquired in the declared order.
 //
 // The order is declared over lock CLASSES rather than lock instances, which is what lets it
 // catch the case a runtime detector keyed on instances cannot: two objects of the same kind
 // taken in opposite orders by two goroutines. The classes and the order between them are
-// declared with annotations, see annotations.go.
+// declared with annotations, see lockorder_annotations.go.
 //
 // The analysis is modular, because go/analysis is: there is no whole program call graph, so
 // each function exports a summary of the classes it may acquire and a call site consults the
@@ -37,8 +37,7 @@
 //     subtracts it. That subtraction is by class, as everything here is, so a caller holding
 //     a different OBJECT of the released class is let off with it: the one place this
 //     analysis errs towards silence rather than towards reporting.
-//
-// +checkalignedignore
+
 package checklocks
 
 import (

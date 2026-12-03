@@ -25,7 +25,7 @@ import (
 	"golang.org/x/tools/go/ssa"
 )
 
-// Analyzer is the entrypoint.
+// LockOrderAnalyzer checks that lock classes are acquired in the declared order.
 var LockOrderAnalyzer = &analysis.Analyzer{
 	Name:       "lockorder",
 	Doc:        "checks that lock classes are acquired in the declared order",

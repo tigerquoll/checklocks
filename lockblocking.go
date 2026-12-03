@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-// The lockblocking analyzer reports waiting while a lock is held.
+// The lockblocking analyzer reports waiting while a declared lock class is held.
 //
 // A lock held across a wait is not a deadlock and no ordering rule is broken, so neither the
 // ordering analyzer nor a runtime cycle detector has anything to say about it. What it does
@@ -29,6 +29,7 @@
 // What counts as waiting is a list, not an inference. The list holds the operations that
 // wait by definition, plus the client libraries whose calls are round trips, and it is
 // extended for anything else with the "+blocking" annotation on the function that waits.
+
 package checklocks
 
 import (

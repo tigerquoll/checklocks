@@ -17,14 +17,6 @@
 // access to annotated fields.
 //
 // For detailed usage refer to README.md in the same directory.
-//
-// Note that this package uses the built-in atomics, in order to avoid the use
-// of our own atomic package. This is because our own atomic package depends on
-// our own sync package, which includes lock dependency analysis. This in turn
-// requires goid, which introduces a dependency cycle. To avoid this, we simply
-// use the simpler, built-in sync package.
-//
-// +checkalignedignore
 package checklocks
 
 import (
@@ -70,7 +62,7 @@ var (
 func init() {
 	Analyzer.Flags.BoolVar(&enableInferred, "inferred", true, "enable inferred locks")
 	Analyzer.Flags.BoolVar(&enableAtomic, "atomic", true, "enable atomic checks")
-	Analyzer.Flags.BoolVar(&enableWrappers, "wrappers", true, "enable analysis of wrappers")
+	Analyzer.Flags.BoolVar(&enableWrappers, "wrappers", true, "report diagnostics that have no source position")
 }
 
 // objectObservations tracks lock correlations.

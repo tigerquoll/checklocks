@@ -33,8 +33,7 @@
 // It is off by default. A gap is sometimes deliberate — a long wait that must not be done
 // under the lock is the usual reason — and those are worth reviewing rather than failing a
 // build over on the day the analysis arrives.
-//
-// +checkalignedignore
+
 package checklocks
 
 import (

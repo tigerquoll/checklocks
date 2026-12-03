@@ -144,9 +144,10 @@ type foo struct {
 ```
 
 These semantics are enforceable on `sync.Mutex`, `sync.RWMutex` and
-`sync.Locker` fields. Semantics with respect to reading and writing are
-automatically detected and enforced. If an access is read-only, then the lock
-need only be held as a read lock, in the case of an `sync.RWMutex`.
+`sync.Locker` fields, and on fields of a type declared `+checklockslocktype`.
+Semantics with respect to reading and writing are automatically detected and
+enforced. If an access is read-only, then the lock need only be held as a read
+lock, in the case of an `sync.RWMutex`.
 
 Package-level variables may be guarded in the same way. The annotation may be
 attached to the variable declaration or, within a parenthesized declaration, to
@@ -630,9 +631,7 @@ not checked, but an error made from the object publishes it. Only the predeclare
 On a function with several results, the object may leave only as a pointer
 result: a result converted to a number or to `unsafe.Pointer` is reported. A
 function with several results may not return one of its parameters, even a
-`+checklocksfresh` one. An `(T, error)` constructor was reported at every return
-before this, and no multi-result constructor in this repository relies on that
-older meaning.
+`+checklocksfresh` one.
 
 The annotation is optional for a function with one pointer result. An unannotated
 function that only fills in a new object, or one from another such function, and
