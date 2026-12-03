@@ -1294,6 +1294,7 @@ func (pc *passContext) checkInstruction(inst ssa.Instruction, wc *walkContext, l
 	// see where they are consumed.
 	var stackLocal [16]*ssa.Value
 	ops := inst.Operands(stackLocal[:])
+	pc.freshFuncOperands(wc, inst, ops)
 	for _, v := range ops {
 		if v == nil {
 			continue

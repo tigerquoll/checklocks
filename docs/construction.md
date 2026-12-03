@@ -79,6 +79,7 @@ code that can run after that point.
 | compared with `==` or `!=` (against an interface value, the conversion publishes it) | not published |
 | `go f(x)` where `f` declares `x` `+checklocksfresh` | reported if `x` is published before or after the `go` statement |
 | a method value of a method that declares a parameter `+checklocksfresh` | checked at each call of it, with that call's arguments; used any other way (passed, stored, returned, captured, converted, compared, merged), it is reported at the selector |
+| a function that declares a parameter `+checklocksfresh`, used as a value | checked at each direct call, `go` and `defer` of it; used any other way (passed, stored, returned, held in a package variable, converted, compared, merged), it is reported where it is used |
 | `&obj.field` taken and passed on | publishes the object, except to the calls named below |
 | a deferred call | runs at the return, so every other publication the function records precedes it |
 
@@ -95,6 +96,8 @@ CompareAndSwap, Add, And or Or, `WaitGroup.Add`, `Done` or `Wait`, `Once.Do`, a
 `sync.Map` method that reads, writes, deletes or ranges, or an exported
 `sync/atomic` function. The listed `sync` and `sync/atomic` calls keep nothing
 of their receiver; a declared lock type is trusted by its declaration.
+What a declared lock's operation returns is not followed
+([Limits](limits.md#declared-locks-that-return-a-value)).
 **Publishing into a guarded container** is safe exactly as long as the lock is held. The analysis does not
 end it at the release, so an unguarded write after the `Unlock` in the same
 function is not reported (see Limits). A callee that inserts its argument into a
@@ -117,7 +120,9 @@ freshness.
     annotation in this tool has.
 *   A method value that binds a fresh receiver (`f := (&T{}).M`) is reported, since the
     binding captures the receiver; and one used other than as the function of a call,
-    `go` or `defer` is reported even if every later caller passes a fresh object.
+    `go` or `defer` is reported even if every later caller passes a fresh object. The
+    same holds for a plain function value: `f := take; f(&T{})` is checked at the call,
+    but `f` captured by a literal that calls it is reported where `f` is assigned.
 *   A fresh object stored into another fresh object's field is treated as
     published. Following it would need the container's own publication to end the
     contained object's freshness, which is a reachability question this does not

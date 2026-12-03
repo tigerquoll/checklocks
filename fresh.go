@@ -22,6 +22,7 @@ import (
 	"slices"
 	"strconv"
 
+	"golang.org/x/tools/go/analysis/passes/buildssa"
 	"golang.org/x/tools/go/ssa"
 )
 
@@ -1137,4 +1138,100 @@ func (pc *passContext) checkFreshEscape(wc *walkContext, mc *ssa.MakeClosure) {
 		}
 		pc.maybeFail(mc.Pos(), "%s requires an unpublished object for parameter %d, and this method value is called where its arguments cannot be seen", obj.Name(), index)
 	}
+}
+
+// freshFuncOperands reports a function with fresh parameters used as a value: any operand but
+// the function of a call, go or defer, or of a method value's closure.
+func (pc *passContext) freshFuncOperands(wc *walkContext, inst ssa.Instruction, ops []*ssa.Value) {
+	for _, v := range ops {
+		if v == nil {
+			continue
+		}
+		f, ok := (*v).(*ssa.Function)
+		if !ok {
+			continue
+		}
+		if c, ok := inst.(ssa.CallInstruction); ok && v == &c.Common().Value {
+			continue
+		}
+		if mc, ok := inst.(*ssa.MakeClosure); ok && v == &mc.Fn {
+			continue
+		}
+		obj := funcObject(f)
+		if obj == nil {
+			continue
+		}
+		var ff freshFacts
+		if !pc.pass.ImportObjectFact(obj, &ff) || len(ff.FreshParams) == 0 {
+			continue
+		}
+		var lff lockFunctionFacts
+		pc.importLockFunctionFacts(obj, &lff)
+		pos := inst.Pos()
+		if val, ok := inst.(ssa.Value); ok && !pos.IsValid() && val.Referrers() != nil {
+			for _, r := range *val.Referrers() {
+				if r.Pos().IsValid() {
+					pos = r.Pos()
+					break
+				}
+			}
+		}
+		if !pos.IsValid() {
+			pos = wc.fn.Pos()
+		}
+		_, forced := pc.forced[pc.positionKey(pos)]
+		for _, index := range ff.FreshParams {
+			pc.decide(decisionAt{inst: inst, pos: pos, context: wc.context}, freshArg, false, obj.Name(), index)
+			if forced || lff.Ignore || wc.lff.Ignore {
+				pc.suppressed()
+				continue
+			}
+			pc.maybeFail(pos, "%s requires an unpublished object for parameter %d, and this function value is called where its arguments cannot be seen", obj.Name(), index)
+		}
+	}
+}
+
+// checkInitFresh runs the fresh-parameter checks over the package initializer's own
+// instructions. Its statements are not walked for locks.
+func (pc *passContext) checkInitFresh(pkg *ssa.Package) {
+	initFn := pkg.Func("init")
+	if initFn == nil || initFn.Blocks == nil {
+		return
+	}
+	pc.contained(initFn, func() {
+		pc.decisions.enter()
+		defer pc.decisions.leave()
+		wc := &walkContext{fn: initFn, lff: &lockFunctionFacts{}, fresh: pc.computeFresh(initFn, nil)}
+		for _, b := range initFn.Blocks {
+			for _, inst := range b.Instrs {
+				var stack [16]*ssa.Value
+				pc.freshFuncOperands(wc, inst, inst.Operands(stack[:0]))
+				switch x := inst.(type) {
+				case *ssa.MakeClosure:
+					pc.checkFreshEscape(wc, x)
+				case ssa.CallInstruction:
+					var lff lockFunctionFacts
+					if callee := x.Common().StaticCallee(); callee != nil && funcObject(callee) != nil {
+						pc.importLockFunctionFacts(funcObject(callee), &lff)
+					}
+					_, forced := pc.forced[pc.positionKey(x.Pos())]
+					pc.checkFreshArgs(wc, x, forced || lff.Ignore)
+				}
+			}
+		}
+	})
+}
+
+// withInitLiterals returns the package's source functions followed by the literals made in the
+// package initializer, each before the literals nested in it.
+func (pc *passContext) withInitLiterals(state *buildssa.SSA) []*ssa.Function {
+	funcs := slices.Clone(state.SrcFuncs)
+	if initFn := state.Pkg.Func("init"); initFn != nil {
+		start := len(funcs)
+		funcs = append(funcs, initFn.AnonFuncs...)
+		for i := start; i < len(funcs); i++ {
+			funcs = append(funcs, funcs[i].AnonFuncs...)
+		}
+	}
+	return funcs
 }

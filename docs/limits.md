@@ -80,6 +80,25 @@ in other packages. This holds for a guard on a field or a variable and for a
 `+checklocks` annotation on a function, which is not enforced for callers in
 other packages. Export the lock if cross-package enforcement is required.
 
+## Package initializers
+
+A package-level variable's initializer is not checked for locks: a guarded
+global read or set, or a function with a lock precondition called, in the
+initializer's own expressions is not reported. Function literals made there are
+checked like any other, even one invoked at once, so
+`var x = func() int { return guarded }()` is reported where `var x = guarded` is
+not; the initializer's calls and function values are checked for fresh
+parameters.
+
+## Declared locks that return a value
+
+A declared lock's operations are trusted not to keep their receiver, nor to hand
+it on through what they return: the result is not followed, so
+`p := t.mu.Lock(); shared = p` does not end t's freshness, and an unlock through
+the result is not tied to the lock: `unlock := t.mu.Lock(); unlock()` and
+`defer t.mu.Lock()()` leave it held at return, and `defer t.mu.Lock().Unlock()`
+is also reported as a mismatched unlock.
+
 ## Limits described with their analyzers
 
 *   Objects under construction: [Limits](construction.md#limits).

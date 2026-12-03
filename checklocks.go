@@ -549,7 +549,7 @@ func run(pass *analysis.Pass) (any, error) {
 			pc.checkFunction(callSite{kind: siteEntry}, nil, fn, &lff, nil, false /* force */)
 		})
 	}
-	for _, fn := range state.SrcFuncs {
+	for _, fn := range pc.withInitLiterals(state) {
 		// Ensure all anonymous functions are hit. They are not
 		// permitted to have any lock preconditions.
 		if obj := fn.Object(); obj != nil {
@@ -573,6 +573,7 @@ func run(pass *analysis.Pass) (any, error) {
 		})
 	}
 
+	pc.checkInitFresh(state.Pkg)
 	// Check for inferred checklocks annotations.
 	if enableInferred {
 		pc.checkInferred()
