@@ -59,21 +59,33 @@ type selfLock struct {
 
 // synthesizeExcludes derives and exports the exclusions of the package's
 // methods.
+func (pc *passContext) synthesizeExcludes(fns []*ssa.Function) {
+	if !enableSynthExcludes {
+		return
+	}
+	rs := newResolver()
+	found := pc.selfLockFixpoint(rs, fns, false)
+	foundNoGo := pc.selfLockFixpoint(newResolver(), fns, true)
+	for fn, locks := range found {
+		pc.exportSynthesizedExcludes(fn, pc.withoutSpawnOnly(fn, locks, found, foundNoGo))
+	}
+	pc.dumpSynthFacts(fns)
+	rs.shadowReport(pc.pass.Pkg.Path())
+}
+
+// selfLockFixpoint derives the self locks of every method to a fixpoint. With noGo, a
+// "go" instruction contributes nothing.
 //
 // A fixpoint is needed because the property travels: a method that calls
 // another method of the same receiver which takes the lock takes it too, and
 // the callee may be analyzed after the caller. The set and each lock's mode
 // only grow over a finite set of methods, so it settles.
-func (pc *passContext) synthesizeExcludes(fns []*ssa.Function) {
-	if !enableSynthExcludes {
-		return
-	}
+func (pc *passContext) selfLockFixpoint(rs *resolver, fns []*ssa.Function, noGo bool) map[*ssa.Function]map[int]selfLock {
 	found := make(map[*ssa.Function]map[int]selfLock)
-	rs := newResolver()
 	for round := 0; round < maxFixpointRounds; round++ {
 		changed := false
 		for _, fn := range fns {
-			locks := pc.selfLocksOf(rs, fn, found)
+			locks := pc.selfLocksOf(rs, fn, found, noGo)
 			if len(locks) == 0 {
 				continue
 			}
@@ -89,16 +101,12 @@ func (pc *passContext) synthesizeExcludes(fns []*ssa.Function) {
 			break
 		}
 	}
-	for fn, locks := range found {
-		pc.exportSynthesizedExcludes(fn, locks)
-	}
-	pc.dumpSynthFacts(fns)
-	rs.shadowReport(pc.pass.Pkg.Path())
+	return found
 }
 
 // selfLocksOf returns the locks of its own receiver that a method takes,
 // directly or through a method of the same receiver.
-func (pc *passContext) selfLocksOf(rs *resolver, fn *ssa.Function, found map[*ssa.Function]map[int]selfLock) map[int]selfLock {
+func (pc *passContext) selfLocksOf(rs *resolver, fn *ssa.Function, found map[*ssa.Function]map[int]selfLock, noGo bool) map[int]selfLock {
 	recv := receiverStruct(fn)
 	if recv == nil {
 		return nil
@@ -108,7 +116,7 @@ func (pc *passContext) selfLocksOf(rs *resolver, fn *ssa.Function, found map[*ss
 		return nil
 	}
 	out := make(map[int]selfLock)
-	pc.collectSelfLocks(rs, fn, fn, recv, structType, nil, found, out, 0)
+	pc.collectSelfLocks(rs, fn, fn, recv, structType, nil, found, out, 0, noGo)
 	if len(out) == 0 {
 		return nil
 	}
@@ -120,11 +128,14 @@ const maxClosureDepth = 4
 
 // collectSelfLocks walks a body and the closures it creates, recording the
 // locks of the receiver it takes.
-func (pc *passContext) collectSelfLocks(rs *resolver, fn, body *ssa.Function, recv *ssa.Parameter, structType *types.Struct, captured map[*ssa.FreeVar]ssa.Value, found map[*ssa.Function]map[int]selfLock, out map[int]selfLock, depth int) {
+func (pc *passContext) collectSelfLocks(rs *resolver, fn, body *ssa.Function, recv *ssa.Parameter, structType *types.Struct, captured map[*ssa.FreeVar]ssa.Value, found map[*ssa.Function]map[int]selfLock, out map[int]selfLock, depth int, noGo bool) {
 	for _, block := range body.Blocks {
 		for _, inst := range block.Instrs {
 			call, ok := inst.(ssa.CallInstruction)
 			if !ok {
+				continue
+			}
+			if _, isGo := inst.(*ssa.Go); isGo && noGo {
 				continue
 			}
 			common := call.Common()
@@ -154,7 +165,7 @@ func (pc *passContext) collectSelfLocks(rs *resolver, fn, body *ssa.Function, re
 		if spawned || captures == nil {
 			continue
 		}
-		pc.collectSelfLocks(rs, fn, anon, recv, structType, captures, found, out, depth+1)
+		pc.collectSelfLocks(rs, fn, anon, recv, structType, captures, found, out, depth+1, noGo)
 	}
 }
 

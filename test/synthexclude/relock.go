@@ -45,13 +45,13 @@ func callLocksMuHeld(r *relocker) {
 	r.mu.Unlock()
 }
 
-// A spawned method call's acquisition counts (a known false report for a mutex).
+// A spawned method call that is the whole body leaves the caller's lock alone.
 
 func (r *relocker) spawns() { go r.locksMu() }
 
 func callSpawns(r *relocker) {
 	r.mu.Lock()
-	r.spawns() // +checklocksfail=must not hold
+	r.spawns()
 	r.mu.Unlock()
 }
 
@@ -328,7 +328,7 @@ func callDropsAroundUnrelatedClosure(r *relocker, x *int) {
 	r.mu.Unlock()
 }
 
-// A "go" statement in a closure the body runs counts as one in the body does.
+// A "go" statement in a closure the body runs is the same.
 
 func (r *relocker) spawnsInClosure() {
 	func() { go r.locksMu() }()
@@ -336,7 +336,7 @@ func (r *relocker) spawnsInClosure() {
 
 func callSpawnsInClosure(r *relocker) {
 	r.mu.Lock()
-	r.spawnsInClosure() // +checklocksfail=must not hold
+	r.spawnsInClosure()
 	r.mu.Unlock()
 }
 

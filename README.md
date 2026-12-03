@@ -794,9 +794,15 @@ variable holding different objects at different times resolves to nothing
 rather than to the wrong one.
 
 A closure counts only when the method runs it, directly or deferred. One
-started with `go` belongs to the new goroutine, and one that is returned or
-stored is run by whoever receives it, at a time this cannot see; in neither
-case is a caller holding the lock deadlocked by it.
+started with `go`, returned or stored is run by someone else, at a time this
+cannot see, and a caller holding the lock is not deadlocked by it.
+
+A method whose use of a lock is only in goroutines it starts with `go`, and
+which never waits afterwards, gets no derived exclusion: the goroutine blocks
+until the caller releases, and nothing deadlocks. The check is default-deny. It
+follows the receiver, its lock addresses and closures over them through the
+method and the functions it hands them to; whatever it does not recognise
+keeps the derived exclusion.
 
 #### What is not derived
 
@@ -807,6 +813,24 @@ case is a caller holding the lock deadlocked by it.
 *   A method carrying `+checklocksignore`.
 *   An exclusion already written by hand, which may be broader than the derived
     one.
+*   For a method whose lock use is only in goroutines it starts: a caller holding
+    the lock that later waits for the goroutine, or read-locks behind it, is not
+    reported.
+*   Code handed nothing derived from the receiver is assumed not to lock it. Only
+    the receiver pointer, its lock address and closures over them count; another
+    value of the receiver's own type keeps the report, but that check sees the
+    type only through pointer, slice, array, map and channel types, not struct
+    fields or function results.
+*   Blocking before the spawn is not checked, other than a receive, send,
+    blocking select or `Wait` call in code handed the receiver. Before the
+    spawn, the method is judged as it would be without the `go` statement: a
+    lock or wait inside a helper or interface method handed part of the
+    receiver, a parameter or nothing from it is not seen, except a call that is
+    itself named like an acquire, which keeps the report (below).
+*   Recursion among the functions the receiver reaches, a call through a function
+    value, and a call named like an acquire (`Lock`, `RLock`, `NestedLock`,
+    `TryLock`, `TryRLock`) other than a plain `sync` mutex field of the receiver
+    taken before the spawn keep the report.
 
 `-checklocks.synthexcludes` (default true) turns the derivation on;
 `-checklocks.synthexcludes=false` turns it off.
