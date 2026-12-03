@@ -54,9 +54,14 @@ local is followed only when exactly one value is ever stored into it, so a
 variable holding different objects at different times resolves to nothing
 rather than to the wrong one.
 
-A closure counts only when the method runs it, directly or deferred. One
-started with `go`, returned or stored is run by someone else, at a time this
-cannot see, and a caller holding the lock is not deadlocked by it.
+A closure counts when the method runs it, directly or deferred. A function
+literal started with `go` counts when the method then waits: after starting it,
+the method's own code, or a function of its own package that it calls with the
+receiver as an argument, receives from or sends on a channel, blocks in a
+`select`, or calls a function or method named `Wait`. A caller holding the lock
+then deadlocks. Otherwise the goroutine just blocks until the caller releases,
+and there is no exclusion. A closure that is returned, stored or passed to another
+function is not followed.
 
 A method whose use of a lock is only in goroutines it starts with `go`, and
 which never waits afterwards, gets no derived exclusion: the goroutine blocks
@@ -72,6 +77,16 @@ lock for reading, reported as `must not hold t.mu for reading`. A caller
 holding it for writing is silent, and so is one holding it for reading when the
 method unlocks and then read-locks, as before. A method that only calls such a
 method while holding the lock is treated the same way.
+
+A literal is kept on any listed wait after it starts, even one for something
+else, such as a loop that starts goroutines and blocks on an unrelated channel,
+and a wait counts even when the literal signals (`wg.Done()`, `close`) before it
+locks. A goroutine the literal itself starts, or a method it starts with `go`,
+counts as the literal's own. A wait in a block that every path to the start
+passes through, such as the head of an enclosing loop or earlier in the
+start's own block, does not count. A wait in the body of a function of another
+package, of an interface method, or of a method called through a bound method
+value is not seen; a call named Wait in any of these forms is.
 
 ## What is not derived
 
@@ -90,9 +105,19 @@ method while holding the lock is treated the same way.
     closure capturing the receiver, and no deferred call that could recover a
     panic. Without all of these, a caller holding the lock for reading is not
     reported.
-*   For a method whose lock use is only in goroutines it starts: a caller holding
-    the lock that later waits for the goroutine, or read-locks behind it, is not
-    reported.
+*   For a method whose lock use is only in goroutines it starts, or in a `go`
+    literal it does not wait for: a caller holding the lock that later waits
+    for the goroutine, or read-locks behind it, is not reported.
+*   A lock taken in a `go` literal when the method waits some other way: by
+    taking another lock, sleeping with `time.Sleep`, I/O, a polling loop, or in a
+    function it calls that is not handed the receiver; when the wait is in a
+    caller of the method that starts the goroutine; or when the goroutine is
+    started inside a deferred closure and the wait is outside that closure.
+*   A lock taken in a closure passed to another function, even one that runs it
+    before returning (`once.Do`, `wg.Go` then `Wait`), in a literal handed the
+    receiver as an argument, or in a literal that captures nothing.
+*   A lock taken in the body of a range-over-func loop, which runs as a closure
+    handed to the iterator.
 *   Code handed nothing derived from the receiver is assumed not to lock it. Only
     the receiver pointer, its lock address and closures over them count; another
     value of the receiver's own type keeps the report, but that check sees the

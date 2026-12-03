@@ -15,8 +15,10 @@
 package checklocks
 
 import (
+	"go/token"
 	"go/types"
 	"maps"
+	"slices"
 
 	"golang.org/x/tools/go/ssa"
 )
@@ -82,7 +84,8 @@ func (pc *passContext) synthesizeExcludes(fns []*ssa.Function) {
 }
 
 // selfLockFixpoint derives the self locks of every method to a fixpoint. With noGo, a
-// "go" instruction contributes nothing.
+// "go" instruction of a call contributes nothing; a literal started with "go" is
+// still walked when the method waits for it.
 //
 // A fixpoint is needed because the property travels: a method that calls
 // another method of the same receiver which takes the lock takes it too, and
@@ -124,7 +127,7 @@ func (pc *passContext) selfLocksOf(rs *resolver, fn *ssa.Function, found map[*ss
 		return nil
 	}
 	out := make(map[int]selfLock)
-	pc.collectSelfLocks(rs, fn, fn, recv, structType, nil, found, out, 0, noGo)
+	pc.collectSelfLocks(rs, fn, fn, recv, structType, nil, found, out, 0, noGo, false)
 	if len(out) == 0 {
 		return nil
 	}
@@ -135,8 +138,9 @@ func (pc *passContext) selfLocksOf(rs *resolver, fn *ssa.Function, found map[*ss
 const maxClosureDepth = 4
 
 // collectSelfLocks walks a body and the closures it creates, recording the
-// locks of the receiver it takes.
-func (pc *passContext) collectSelfLocks(rs *resolver, fn, body *ssa.Function, recv *ssa.Parameter, structType *types.Struct, captured map[*ssa.FreeVar]ssa.Value, found map[*ssa.Function]map[int]selfLock, out map[int]selfLock, depth int, noGo bool) {
+// locks of the receiver it takes. A literal started with "go" is walked when the
+// method waits after starting it, or when inGo says an enclosing one was.
+func (pc *passContext) collectSelfLocks(rs *resolver, fn, body *ssa.Function, recv *ssa.Parameter, structType *types.Struct, captured map[*ssa.FreeVar]ssa.Value, found map[*ssa.Function]map[int]selfLock, out map[int]selfLock, depth int, noGo, inGo bool) {
 	for _, block := range body.Blocks {
 		for _, inst := range block.Instrs {
 			call, ok := inst.(ssa.CallInstruction)
@@ -169,11 +173,11 @@ func (pc *passContext) collectSelfLocks(rs *resolver, fn, body *ssa.Function, re
 		return
 	}
 	for _, anon := range body.AnonFuncs {
-		captures, spawned := closureCaptures(body, anon, captured)
-		if spawned || captures == nil {
+		captures, spawned, starts := closureCaptures(body, anon, captured)
+		if captures == nil || (spawned && (len(starts) == 0 || !(inGo || rs.goWaited(fn, recv, starts)))) {
 			continue
 		}
-		pc.collectSelfLocks(rs, fn, anon, recv, structType, captures, found, out, depth+1, noGo)
+		pc.collectSelfLocks(rs, fn, anon, recv, structType, captures, found, out, depth+1, noGo, inGo || spawned)
 	}
 }
 
@@ -361,30 +365,17 @@ func (pc *passContext) planSynthesizedExcludes(fn *ssa.Function, locks map[int]s
 }
 
 // closureCaptures returns the free variables of an anonymous function bound to
-// the values the enclosing function passed, along with whether the closure is
-// started on another goroutine.
-//
-// A closure is attributed to the method only when the method runs it: invoked
-// directly or deferred, and not otherwise handed on. One started with "go"
-// belongs to the new goroutine, and one that is returned or stored is run by
-// whoever received it, at a time this cannot see; in neither case is a caller
-// holding the lock deadlocked. This matches how the ordering analysis treats a
-// spawned acquisition, and reporting it would punish the sanctioned way of
-// breaking a nesting.
-func closureCaptures(parent *ssa.Function, anon *ssa.Function, outer map[*ssa.FreeVar]ssa.Value) (map[*ssa.FreeVar]ssa.Value, bool) {
+// the values the enclosing function passed, whether someone else runs it, and the
+// "go" instructions that are its only starts. One that is invoked counts as run.
+func closureCaptures(parent *ssa.Function, anon *ssa.Function, outer map[*ssa.FreeVar]ssa.Value) (map[*ssa.FreeVar]ssa.Value, bool, []*ssa.Go) {
 	for _, block := range parent.Blocks {
 		for _, inst := range block.Instrs {
 			mc, ok := inst.(*ssa.MakeClosure)
 			if !ok || mc.Fn != ssa.Value(anon) {
 				continue
 			}
-			// The closure's acquisitions belong to this method only
-			// if this method runs it. A closure that is returned,
-			// stored or handed on is run by someone else, at a
-			// time this cannot see, and a caller holding the lock
-			// is not deadlocked by it. One started with "go"
-			// likewise belongs to the new goroutine.
 			invoked, escapes := false, false
+			var starts []*ssa.Go
 			if refs := mc.Referrers(); refs != nil {
 				for _, ref := range *refs {
 					switch r := ref.(type) {
@@ -400,12 +391,21 @@ func closureCaptures(parent *ssa.Function, anon *ssa.Function, outer map[*ssa.Fr
 						} else {
 							escapes = true
 						}
+					case *ssa.Go:
+						if r.Common().Value == ssa.Value(mc) {
+							starts = append(starts, r)
+						} else {
+							escapes = true
+						}
 					default:
 						escapes = true
 					}
 				}
 			}
 			spawned := !invoked || escapes
+			if invoked || escapes {
+				starts = nil
+			}
 			captures := make(map[*ssa.FreeVar]ssa.Value, len(anon.FreeVars))
 			for i, fv := range anon.FreeVars {
 				if i < len(mc.Bindings) {
@@ -419,8 +419,172 @@ func closureCaptures(parent *ssa.Function, anon *ssa.Function, outer map[*ssa.Fr
 					captures[fv] = v
 				}
 			}
-			return captures, spawned
+			return captures, spawned, starts
 		}
 	}
-	return nil, false
+	return nil, false, nil
+}
+
+// waitScan is one search for a wait in the code a method runs.
+type waitScan struct {
+	rs    *resolver
+	pkg   *ssa.Package
+	seen  map[waitKey]bool
+	depth int
+}
+
+// waitKey is a function scanned for a wait on one receiver-derived parameter
+// (for a closure, its enclosing function's), at one closure depth.
+type waitKey struct {
+	fn    *ssa.Function
+	param *ssa.Parameter
+	depth int
+}
+
+// goWaited reports whether the method waits after it starts a literal with one
+// of the go instructions.
+func (rs *resolver) goWaited(fn *ssa.Function, recv *ssa.Parameter, starts []*ssa.Go) bool {
+	w := &waitScan{rs: rs, pkg: fn.Pkg, seen: make(map[waitKey]bool)}
+	for _, s := range starts {
+		if w.waitsAfter(fn, s.Parent(), s, recv) {
+			return true
+		}
+	}
+	return false
+}
+
+// waitsAfter reports whether a wait follows in in f, or, when f is a closure the
+// method calls in place, after a call of f in the function that holds it.
+func (w *waitScan) waitsAfter(root, f *ssa.Function, in ssa.Instruction, recv *ssa.Parameter) bool {
+	if w.tailWaits(f, in, recv) {
+		return true
+	}
+	p := f.Parent()
+	if f == root || p == nil {
+		return false
+	}
+	for _, block := range p.Blocks {
+		for _, inst := range block.Instrs {
+			if call, ok := inst.(*ssa.Call); ok && call.Common().StaticCallee() == f && w.waitsAfter(root, p, call, recv) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// tailWaits reports whether a wait runs after in in f: later in its block, in a
+// block reachable from it that does not dominate it, or in a defer on a path
+// through it.
+func (w *waitScan) tailWaits(f *ssa.Function, in ssa.Instruction, recv *ssa.Parameter) bool {
+	b := in.Block()
+	for _, rest := range b.Instrs[slices.Index(b.Instrs, in)+1:] {
+		if w.instrWaits(rest, recv) {
+			return true
+		}
+	}
+	seen := map[*ssa.BasicBlock]bool{}
+	work := slices.Clone(b.Succs)
+	for len(work) > 0 {
+		blk := work[len(work)-1]
+		work = work[:len(work)-1]
+		if seen[blk] {
+			continue
+		}
+		seen[blk] = true
+		if !blk.Dominates(b) {
+			for _, rest := range blk.Instrs {
+				if w.instrWaits(rest, recv) {
+					return true
+				}
+			}
+		}
+		work = append(work, blk.Succs...)
+	}
+	for _, blk := range f.Blocks {
+		for _, d := range blk.Instrs {
+			if _, ok := d.(*ssa.Defer); ok && (runsBefore(d, in) || runsBefore(in, d)) && w.instrWaits(d, recv) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// instrWaits reports whether an instruction blocks for another goroutine, or
+// calls code that does.
+func (w *waitScan) instrWaits(in ssa.Instruction, recv *ssa.Parameter) bool {
+	switch x := in.(type) {
+	case *ssa.Go:
+		return false
+	case *ssa.Send:
+		return true
+	case *ssa.Select:
+		return x.Blocking
+	case *ssa.UnOp:
+		return x.Op == token.ARROW
+	case ssa.CallInstruction:
+		return w.callWaits(x.Common(), recv)
+	}
+	return false
+}
+
+// callWaits reports whether a call is a wait, runs a closure that waits, or
+// hands the receiver to a function of the package that waits.
+func (w *waitScan) callWaits(common *ssa.CallCommon, recv *ssa.Parameter) bool {
+	if waitCall(common) {
+		return true
+	}
+	callee := common.StaticCallee()
+	if callee == nil {
+		return false
+	}
+	if callee.Parent() != nil {
+		if w.depth >= maxClosureDepth {
+			return false
+		}
+		w.depth++
+		defer func() { w.depth-- }()
+		return w.bodyWaits(callee, recv)
+	}
+	if callee.Pkg != w.pkg {
+		return false
+	}
+	for i, arg := range common.Args {
+		if i < len(callee.Params) && w.rs.isReceiver(arg, recv) && w.bodyWaits(callee, callee.Params[i]) {
+			return true
+		}
+	}
+	return false
+}
+
+// bodyWaits reports whether any instruction of fn waits, once per function,
+// receiver parameter and depth.
+func (w *waitScan) bodyWaits(fn *ssa.Function, recv *ssa.Parameter) bool {
+	key := waitKey{fn, recv, w.depth}
+	if w.seen[key] {
+		return false
+	}
+	w.seen[key] = true
+	for _, block := range fn.Blocks {
+		for _, in := range block.Instrs {
+			if w.instrWaits(in, recv) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// waitCall reports whether a call is a Wait: a method, an interface method, a
+// bound or thunk form, or a function of that name.
+func waitCall(common *ssa.CallCommon) bool {
+	if common.IsInvoke() {
+		return common.Method.Name() == "Wait"
+	}
+	callee := common.StaticCallee()
+	if callee == nil {
+		return false
+	}
+	return waitsCallee(callee) || (callee.Name() == "Wait" && callee.Signature.Recv() == nil)
 }
