@@ -83,6 +83,21 @@ holding it for writing is silent, and so is one holding it for reading when the
 method unlocks and then read-locks, as before. A method that only calls such a
 method while holding the lock is treated the same way.
 
+A method that touches its lock only under a bool parameter, such as
+`if lock { t.mu.RLock(); defer t.mu.RUnlock() }`, is judged at each call by the
+argument. When it is the constant under which the method does nothing with the
+receiver except reach its other fields, compare it, capture it in a closure that
+leaves the lock alone, or call its own methods that leave the lock alone, the
+call is not reported, in either mode. Otherwise it is judged as any method that
+takes the lock, and a caller holding it for reading is reported when the method
+read-locks on every path once the parameter takes the lock, as above, or calls a
+method that does with the constant that takes it. A parameter passed on to such
+a method does not prove the read. An argument that is not a constant counts as
+taking it. A parameter counts when an `if` in the method's own body tests it,
+alone, negated or in `&&` or `||`, or when the method passes it on to such a
+method of the same receiver. A call passing the skipping constant does not make
+the caller take the lock.
+
 A literal is kept on any listed wait after it starts, even one for something
 else, such as a loop that starts goroutines and blocks on an unrelated channel,
 and a wait counts even when the literal signals (`wg.Done()`, `close`) before it
@@ -179,6 +194,15 @@ value is not seen; a call named Wait in any of these forms is.
     such a goroutine before its first lock, handing on the receiver itself or
     calling, deferring or starting a function read straight from a field of the
     receiver.
+*   The skipping constant is recognised only for a parameter the method tests or
+    passes on itself. A copy, a stored negation, a reassignment or a read in a
+    closure keeps the exclusion for every call, as does a lock touched in a
+    closure or by `go` under the skipping value. A value merged from constants
+    is not a constant. Under the skipping value, a lock taken inside a function
+    or method handed part of the receiver (a method called on one of
+    its fields included), another value of the receiver's type (the receiver
+    itself passed as another argument included) or nothing from it is not seen;
+    a method call on another value of the receiver's type is.
 
 `-checklocks.synthexcludes` (default true) turns the derivation on;
 `-checklocks.synthexcludes=false` turns it off.

@@ -68,17 +68,18 @@ func (pc *passContext) synthesizeExcludes(fns []*ssa.Function) {
 		return
 	}
 	rs := newResolver()
-	found := pc.selfLockFixpoint(rs, fns, false)
-	foundNoGo := pc.selfLockFixpoint(newResolver(), fns, true)
-	pc.markReadReach(fns, found)
+	ft := newFlagTable(pc, fns).solve()
+	found := pc.selfLockFixpoint(rs, fns, false, ft)
+	foundNoGo := pc.selfLockFixpoint(newResolver(), fns, true, ft)
+	pc.markReadReach(fns, found, ft)
 	acq := newAcquireFirst(pc)
 	kept := make(map[*ssa.Function]map[int]selfLock, len(found))
 	for fn, locks := range found {
 		kept[fn] = pc.withoutSpawnOnly(fn, locks, found, foundNoGo, acq)
 	}
-	readers := pc.relockReaders(fns, found, kept)
+	readers := pc.relockReaders(fns, found, kept, ft)
 	for fn, locks := range kept {
-		pc.exportSynthesizedExcludes(fn, locks, readers[fn])
+		pc.exportSynthesizedExcludes(fn, locks, readers[fn], ft)
 	}
 	pc.dumpSynthFacts(fns)
 	rs.shadowReport(pc.pass.Pkg.Path())
@@ -92,12 +93,12 @@ func (pc *passContext) synthesizeExcludes(fns []*ssa.Function) {
 // another method of the same receiver which takes the lock takes it too, and
 // the callee may be analyzed after the caller. The set and each lock's mode
 // only grow over a finite set of methods, so it settles.
-func (pc *passContext) selfLockFixpoint(rs *resolver, fns []*ssa.Function, noGo bool) map[*ssa.Function]map[int]selfLock {
+func (pc *passContext) selfLockFixpoint(rs *resolver, fns []*ssa.Function, noGo bool, ft *flagTable) map[*ssa.Function]map[int]selfLock {
 	found := make(map[*ssa.Function]map[int]selfLock)
 	for round := 0; round < maxFixpointRounds; round++ {
 		changed := false
 		for _, fn := range fns {
-			locks := pc.selfLocksOf(rs, fn, found, noGo)
+			locks := pc.selfLocksOf(rs, fn, found, noGo, ft)
 			if len(locks) == 0 {
 				continue
 			}
@@ -118,7 +119,7 @@ func (pc *passContext) selfLockFixpoint(rs *resolver, fns []*ssa.Function, noGo 
 
 // selfLocksOf returns the locks of its own receiver that a method takes,
 // directly or through a method of the same receiver.
-func (pc *passContext) selfLocksOf(rs *resolver, fn *ssa.Function, found map[*ssa.Function]map[int]selfLock, noGo bool) map[int]selfLock {
+func (pc *passContext) selfLocksOf(rs *resolver, fn *ssa.Function, found map[*ssa.Function]map[int]selfLock, noGo bool, ft *flagTable) map[int]selfLock {
 	recv := receiverStruct(fn)
 	if recv == nil {
 		return nil
@@ -128,7 +129,7 @@ func (pc *passContext) selfLocksOf(rs *resolver, fn *ssa.Function, found map[*ss
 		return nil
 	}
 	out := make(map[int]selfLock)
-	pc.collectSelfLocks(rs, fn, fn, recv, structType, nil, found, out, 0, noGo, false)
+	pc.collectSelfLocks(rs, fn, fn, recv, structType, nil, found, out, 0, noGo, false, ft)
 	if len(out) == 0 {
 		return nil
 	}
@@ -141,7 +142,7 @@ const maxClosureDepth = 4
 // collectSelfLocks walks a body and the closures it creates, recording the
 // locks of the receiver it takes. A literal started with "go" is walked when the
 // method waits after starting it, or when inGo says an enclosing one was.
-func (pc *passContext) collectSelfLocks(rs *resolver, fn, body *ssa.Function, recv *ssa.Parameter, structType *types.Struct, captured map[*ssa.FreeVar]ssa.Value, found map[*ssa.Function]map[int]selfLock, out map[int]selfLock, depth int, noGo, inGo bool) {
+func (pc *passContext) collectSelfLocks(rs *resolver, fn, body *ssa.Function, recv *ssa.Parameter, structType *types.Struct, captured map[*ssa.FreeVar]ssa.Value, found map[*ssa.Function]map[int]selfLock, out map[int]selfLock, depth int, noGo, inGo bool, ft *flagTable) {
 	for _, block := range body.Blocks {
 		for _, inst := range block.Instrs {
 			call, ok := inst.(ssa.CallInstruction)
@@ -166,6 +167,9 @@ func (pc *passContext) collectSelfLocks(rs *resolver, fn, body *ssa.Function, re
 				continue
 			}
 			for index, sl := range pc.calleeSelfLocks(callee, found) {
+				if ft.skipsCall(callee, index, common) {
+					continue
+				}
 				merge(out, index, sl)
 			}
 		}
@@ -178,7 +182,7 @@ func (pc *passContext) collectSelfLocks(rs *resolver, fn, body *ssa.Function, re
 		if captures == nil || (spawned && (len(starts) == 0 || !(inGo || rs.goWaited(fn, recv, starts)))) {
 			continue
 		}
-		pc.collectSelfLocks(rs, fn, anon, recv, structType, captures, found, out, depth+1, noGo, inGo || spawned)
+		pc.collectSelfLocks(rs, fn, anon, recv, structType, captures, found, out, depth+1, noGo, inGo || spawned, ft)
 	}
 }
 
@@ -276,8 +280,8 @@ func receiverStruct(fn *ssa.Function) *ssa.Parameter {
 }
 
 // exportSynthesizedExcludes adds the derived exclusions to a method's facts.
-func (pc *passContext) exportSynthesizedExcludes(fn *ssa.Function, locks map[int]selfLock, readers map[int]bool) {
-	funcObj, lff, _, changed := pc.planSynthesizedExcludes(fn, locks, readers)
+func (pc *passContext) exportSynthesizedExcludes(fn *ssa.Function, locks map[int]selfLock, readers map[int]bool, ft *flagTable) {
+	funcObj, lff, _, changed := pc.planSynthesizedExcludes(fn, locks, readers, ft)
 	if changed {
 		pc.pass.ExportObjectFact(funcObj, lff)
 	}
@@ -286,7 +290,7 @@ func (pc *passContext) exportSynthesizedExcludes(fn *ssa.Function, locks map[int
 // planSynthesizedExcludes returns a method's facts with its derived exclusions
 // and the locks whose exclusion is new. An annotation on the method wins; a
 // lock in readers is excluded only for callers holding it for reading.
-func (pc *passContext) planSynthesizedExcludes(fn *ssa.Function, locks map[int]selfLock, readers map[int]bool) (*types.Func, *lockFunctionFacts, map[int]bool, bool) {
+func (pc *passContext) planSynthesizedExcludes(fn *ssa.Function, locks map[int]selfLock, readers map[int]bool, ft *flagTable) (*types.Func, *lockFunctionFacts, map[int]bool, bool) {
 	obj := fn.Object()
 	if obj == nil {
 		return nil, nil, nil, false
@@ -358,6 +362,7 @@ func (pc *passContext) planSynthesizedExcludes(fn *ssa.Function, locks map[int]s
 			// mode; other readers exclude a writing holder only.
 			Exclusive:   !sl.exclusive && !sl.mustRead,
 			ReadersOnly: readers[index],
+			Flag:        ft.fact(relockKey{fn, index}),
 		}
 		created[index] = true
 		changed = true

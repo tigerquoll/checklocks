@@ -57,9 +57,9 @@ func (pc *passContext) lockFieldKinds(t types.Type) (lock, rw bool) {
 	return false, false
 }
 
-// markReadReach records, on each read-only self lock of a method that
-// read-locks it on every path, that it does.
-func (pc *passContext) markReadReach(fns []*ssa.Function, found map[*ssa.Function]map[int]selfLock) {
+// markReadReach records, on each read-only self lock of a method, whether it
+// read-locks it on every path, and whether it does once its flag parameters take the lock.
+func (pc *passContext) markReadReach(fns []*ssa.Function, found map[*ssa.Function]map[int]selfLock, ft *flagTable) {
 	var keys []relockKey
 	for _, fn := range fns {
 		for field, sl := range found[fn] {
@@ -76,8 +76,12 @@ func (pc *passContext) markReadReach(fns []*ssa.Function, found map[*ssa.Functio
 	for round := 0; round < maxFixpointRounds; round++ {
 		changed := false
 		for _, k := range keys {
-			if !reach[k] && pc.readsOnEveryPath(e, k, reach) {
+			if !reach[k] && pc.readsOnEveryPath(e, k, reach, ft, nil) {
 				reach[k] = true
+				changed = true
+			}
+			if live := ft.takeLive(k); live != nil && !ft.readsOnTake[k] && pc.readsOnEveryPath(e, k, reach, ft, live) {
+				ft.readsOnTake[k] = true
 				changed = true
 			}
 		}
@@ -118,11 +122,12 @@ type readSite struct {
 	st    *types.Struct
 	field int
 	reach map[relockKey]bool
+	ft    *flagTable
 }
 
 // readsOnEveryPath reports whether every return of the method comes after a
 // read-lock of the field, with nothing unseen before it.
-func (pc *passContext) readsOnEveryPath(e *relockEngine, k relockKey, reach map[relockKey]bool) bool {
+func (pc *passContext) readsOnEveryPath(e *relockEngine, k relockKey, reach map[relockKey]bool, ft *flagTable, live func(from, to *ssa.BasicBlock) bool) bool {
 	fn := k.fn
 	if len(fn.Blocks) == 0 || (fn.Recover != nil && !e.deferSafe(fn)) {
 		return false
@@ -132,9 +137,9 @@ func (pc *passContext) readsOnEveryPath(e *relockEngine, k relockKey, reach map[
 	if !ok {
 		return false
 	}
-	site := &readSite{pc: pc, recv: recv, st: st, field: k.field, reach: reach}
+	site := &readSite{pc: pc, recv: recv, st: st, field: k.field, reach: reach, ft: ft}
 
-	out, reachable := flowBlocks(fn, site.block)
+	out, reachable := flowBlocks(fn, site.block, live)
 	returned := false
 	for _, b := range fn.Blocks {
 		if !reachable[b.Index] {
@@ -153,7 +158,10 @@ func (pc *passContext) readsOnEveryPath(e *relockEngine, k relockKey, reach map[
 // flowBlocks solves a forward must-dataflow over the reachable blocks of fn: the
 // entry starts clean, a join takes the lowest state of its reachable predecessors, and
 // transfer moves a state across a block.
-func flowBlocks(fn *ssa.Function, transfer func(*ssa.BasicBlock, readState) readState) (out []readState, reachable []bool) {
+func flowBlocks(fn *ssa.Function, transfer func(*ssa.BasicBlock, readState) readState, edgeLive ...func(from, to *ssa.BasicBlock) bool) (out []readState, reachable []bool) {
+	live := func(from, to *ssa.BasicBlock) bool {
+		return len(edgeLive) == 0 || edgeLive[0] == nil || edgeLive[0](from, to)
+	}
 	reachable = make([]bool, len(fn.Blocks))
 	work := []*ssa.BasicBlock{fn.Blocks[0]}
 	reachable[0] = true
@@ -161,7 +169,7 @@ func flowBlocks(fn *ssa.Function, transfer func(*ssa.BasicBlock, readState) read
 		b := work[len(work)-1]
 		work = work[:len(work)-1]
 		for _, s := range b.Succs {
-			if !reachable[s.Index] {
+			if !reachable[s.Index] && live(b, s) {
 				reachable[s.Index] = true
 				work = append(work, s)
 			}
@@ -182,7 +190,7 @@ func flowBlocks(fn *ssa.Function, transfer func(*ssa.BasicBlock, readState) read
 				in = readClean
 			}
 			for _, p := range b.Preds {
-				if reachable[p.Index] && out[p.Index] < in {
+				if reachable[p.Index] && live(p, b) && out[p.Index] < in {
 					in = out[p.Index]
 				}
 			}
@@ -260,7 +268,7 @@ func (r *readSite) call(c *ssa.Call) readState {
 		}
 		return readDead
 	}
-	if arg == ssa.Value(r.recv) && r.reach[relockKey{callee, r.field}] {
+	if arg == ssa.Value(r.recv) && (r.reach[relockKey{callee, r.field}] || r.ft.takes(callee, r.field, common)) {
 		return readProven
 	}
 	return readDead

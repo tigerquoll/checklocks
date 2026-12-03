@@ -389,6 +389,10 @@ type functionGuardInfo struct {
 	// ReadersOnly, with Exclusive unset, excludes only a caller holding the
 	// lock for reading. A reader that ignores it sees the stricter exclusion.
 	ReadersOnly bool
+
+	// Flag is set on a derived exclusion of a method that touches the lock
+	// only under a bool parameter.
+	Flag *FlagFact
 }
 
 // lockFunctionFacts apply on every method.

@@ -442,7 +442,7 @@ func (t *rrT) oneBranch(c bool) {
 
 func rrCallOneBranch(t *rrT) {
 	t.mu.RLock()
-	t.oneBranch(true)
+	t.oneBranch(true) // +checklocksfail=must not hold t.mu (
 	t.mu.RUnlock()
 }
 

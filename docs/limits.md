@@ -71,6 +71,15 @@ the lock is reported, for a caller holding it in either mode.
 A lock the caller holds and another goroutine releases is still held as far as
 the analysis can tell, so a call to a method that excludes it is reported.
 
+A method that takes the lock under a bool parameter is judged by the argument at
+each call ([Derived exclusions](derived-exclusions.md)). An argument that is not
+a constant counts as taking the lock, so a read holder is reported even when the
+value always skips while the lock is held, such as `t.get(!locked)` after
+`if locked { t.mu.RLock() }`. A read holder calling a method that forwards its
+flag to the method that read-locks is not reported. A method that leaves the
+lock alone under both values of its flag is judged as taking it, so a caller
+holding the lock is reported.
+
 ## Unexported global locks
 
 An unexported global lock is enforceable only within the package that declares

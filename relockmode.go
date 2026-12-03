@@ -58,7 +58,13 @@ func (pc *passContext) checkExcludedOnEntry(at decisionAt, ls *lockState, lff *l
 		if g.rv.unavailable {
 			continue
 		}
-		path, format, breached := exclusionBreach(ls, g.rv, g.fg)
+		fg, skipped := judgeFlagCall(at, g.fg)
+		var path lockPath
+		var format string
+		breached := false
+		if !skipped {
+			path, format, breached = exclusionBreach(ls, g.rv, fg)
+		}
 		pc.decide(at, callExcluded, !breached, g.fieldName, fn.Name())
 		switch {
 		case !breached:
@@ -103,7 +109,7 @@ type relockEngine struct {
 
 // relockReaders returns, per method, the receiver locks whose exclusion covers
 // only callers holding them for reading.
-func (pc *passContext) relockReaders(fns []*ssa.Function, found, kept map[*ssa.Function]map[int]selfLock) map[*ssa.Function]map[int]bool {
+func (pc *passContext) relockReaders(fns []*ssa.Function, found, kept map[*ssa.Function]map[int]selfLock, ft *flagTable) map[*ssa.Function]map[int]bool {
 	e := &relockEngine{pc: pc, rs: newResolver(), accepted: make(map[relockKey]bool), moves: make(map[*types.Func]bool)}
 	candidates := e.candidates(fns, kept)
 	if len(candidates) == 0 {
@@ -115,7 +121,7 @@ func (pc *passContext) relockReaders(fns []*ssa.Function, found, kept map[*ssa.F
 		if !candidates[fn] {
 			continue
 		}
-		_, _, created, _ := pc.planSynthesizedExcludes(fn, kept[fn], nil)
+		_, _, created, _ := pc.planSynthesizedExcludes(fn, kept[fn], nil, ft)
 		for f := range created {
 			if found[fn][f].exclusive {
 				keys = append(keys, relockKey{fn, f})
