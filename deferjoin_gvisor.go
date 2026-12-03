@@ -22,14 +22,17 @@ import (
 	"golang.org/x/tools/go/ssa"
 )
 
-// runDefers unwinds ls's defers for the return run, nil outside a return. A no-op run as a may entry answers unknown
-// to query at its site, and so does every site of an unwind in which a relevant call failed, a relevant deferred
-// literal ran, or a relevant defer is in a cycle.
+// runDefers unwinds ls's defers for the return run; with run nil, as at a panic, only the function's own defers run.
+// A no-op run as a may entry answers unknown to query at its site, and so does every site of an unwind in which a
+// relevant call failed, a relevant deferred literal ran, or a relevant defer is in a cycle.
 func (pc *passContext) runDefers(run *ssa.RunDefers, wc *walkContext, ls *lockState) {
 	st := ls.deferStack
 	var ran []*ssa.Defer
 	failed := false
 	n := unwindDefers(ls, func(d *ssa.Defer, at *lockState) {
+		if run == nil && d.Parent() != wc.fn {
+			return
+		}
 		pc.opFailed = false
 		site := newCallSite(d)
 		site.run = run

@@ -426,7 +426,7 @@ func TestViewLiteralSites(t *testing.T) {
 		{"escapeClosure", "", "[unknown]", "not called directly"},
 		{"deferInEscaped", "", "[unknown]", "not called directly"},
 		{"phantom", "", "[]", "not called directly"},
-		{"phantomPanic", "", "-", "not called directly"},
+		{"phantomPanic", "", "[unknown]", "not called directly"},
 		{"gaveUp", "[all]", "-", "gave up: more than 64 lock states reach one block in a loop"},
 	} {
 		top, e, answers := litAnswers(t, src, tc.fn)
@@ -446,6 +446,9 @@ func TestViewLiteralSites(t *testing.T) {
 						t.Errorf("%s: recorded site %s of the literal is not inexact", tc.fn, inst)
 					}
 				}
+			}
+			if tc.fn == "phantomPanic" && recorded != 1 {
+				t.Errorf("%s: %d recorded sites in the literal, want 1", tc.fn, recorded)
 			}
 			if (recorded == 0) != (tc.inLit == "-") {
 				t.Errorf("%s: %d recorded sites in the literal, want some unless the row answers no record", tc.fn, recorded)

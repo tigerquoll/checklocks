@@ -1216,7 +1216,7 @@ type callSite struct {
 	kind  siteKind
 	instr ssa.CallInstruction
 
-	// run is the return that runs a deferred call; nil elsewhere.
+	// run is the return that runs a deferred call; nil at a panic and elsewhere.
 	run *ssa.RunDefers
 }
 
@@ -1346,6 +1346,15 @@ func (pc *passContext) checkInstruction(inst ssa.Instruction, wc *walkContext, l
 		ls.pushDefer(x, pc.deferRelevant(x))
 	case *ssa.RunDefers:
 		pc.runDefers(x, wc, ls)
+	case *ssa.Panic:
+		// Only a builtin panic: go/ssa's own panics have no position, and a no-return
+		// call lowers to a Call at the Panic's position.
+		if x.Pos().IsValid() && !slices.ContainsFunc(x.Block().Instrs, func(i ssa.Instruction) bool {
+			c, ok := i.(*ssa.Call)
+			return ok && c.Pos() == x.Pos()
+		}) {
+			pc.runDefers(nil, wc, ls.fork())
+		}
 	case *ssa.MakeClosure:
 		pc.checkFreshEscape(wc, x)
 		if refs := x.Referrers(); refs != nil {

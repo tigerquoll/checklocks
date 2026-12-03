@@ -17,11 +17,11 @@ package lockorder
 
 import "sync"
 
-// Pins the G1 gap: a deferred literal run during a panic, after an inline literal that defers and conditionally locks.
+// A deferred literal run at a panic, after an inline literal that defers and conditionally locks, records its edge.
 func zzForeignLit(a *App, p *Partition, t *Context, c bool) {
 	defer func() {
 		a.Lock()
-		p.Lock()
+		p.Lock() // +lockorderfail=acquiring Partition
 		p.Unlock()
 		a.Unlock()
 	}()
