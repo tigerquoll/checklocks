@@ -17,6 +17,8 @@
 package synthexclude
 
 import (
+	"context"
+	"io"
 	"runtime"
 	"sync"
 	"sync/atomic"
@@ -833,4 +835,1159 @@ func callViaNestedIface(u *spNT) {
 	u.mu.Lock()
 	u.viaNestedIface() // +checklocksfail=must not hold
 	u.mu.Unlock()
+}
+
+// A goroutine that may release the lock before it takes it keeps the exclusion; the bodies report on their own lines.
+
+type rgT struct {
+	mu  sync.RWMutex
+	pmu *sync.Mutex
+	p   *rgT
+}
+
+func rgWork() {}
+
+func rgNop(t *rgT) {}
+
+func (t *rgT) locker() {
+	t.mu.Lock()
+	t.mu.Unlock()
+}
+
+func (t *rgT) relocks() {
+	t.mu.Unlock() // +checklocksfail=already unlocked +lockgapfail=taken again
+	rgWork()
+	t.mu.Lock()
+} // +checklocksfail=return with unexpected locks held
+
+func (t *rgT) unlocks() {
+	t.mu.Unlock() // +checklocksfail=already unlocked
+}
+
+func (t *rgT) wrapsRelocks() { t.relocks() }
+
+func (t *rgT) spRelocks() { go t.relocks() }
+
+func rgR1(t *rgT) {
+	t.mu.RLock()
+	t.spRelocks() // +checklocksfail=must not hold t.mu (
+	t.mu.RUnlock()
+}
+
+func rgR2(t *rgT) {
+	t.mu.Lock()
+	t.spRelocks() // +checklocksfail=must not hold t.mu (
+	t.mu.Unlock()
+}
+
+func (t *rgT) spWrapsRelocks() { go t.wrapsRelocks() }
+
+func rgR3(t *rgT) {
+	t.mu.Lock()
+	t.spWrapsRelocks() // +checklocksfail=must not hold t.mu (
+	t.mu.Unlock()
+}
+
+func (t *rgT) spRelocksAndLocker() {
+	go t.relocks()
+	go t.locker()
+}
+
+func rgR4(t *rgT) {
+	t.mu.Lock()
+	t.spRelocksAndLocker() // +checklocksfail=must not hold t.mu (
+	t.mu.Unlock()
+}
+
+func (t *rgT) spUnlocksAndLocker() {
+	go t.unlocks()
+	go t.locker()
+}
+
+func rgR5(t *rgT) {
+	t.mu.Lock()
+	t.spUnlocksAndLocker() // +checklocksfail=must not hold t.mu (
+	t.mu.Unlock()
+}
+
+func (t *rgT) litReleases() {
+	f := func() {
+		t.mu.Unlock() // +checklocksfail=already unlocked
+	}
+	f()
+	t.mu.Lock()
+	t.mu.Unlock()
+}
+
+func (t *rgT) spLitReleases() { go t.litReleases() }
+
+func rgR6(t *rgT) {
+	t.mu.Lock()
+	t.spLitReleases() // +checklocksfail=must not hold t.mu (
+	t.mu.Unlock()
+}
+
+func (t *rgT) condRelease(c bool) {
+	if c {
+		t.mu.Unlock() // +checklocksfail=already unlocked
+	}
+	t.mu.Lock()
+	t.mu.Unlock()
+}
+
+func (t *rgT) spCondRelease() { go t.condRelease(true) }
+
+func rgR7(t *rgT) {
+	t.mu.Lock()
+	t.spCondRelease() // +checklocksfail=must not hold t.mu (
+	t.mu.Unlock()
+}
+
+func (t *rgT) ptrRelocks() {
+	t.pmu.Unlock() // +checklocksfail=already unlocked +lockgapfail=taken again
+	t.pmu.Lock()
+} // +checklocksfail=return with unexpected locks held
+
+func (t *rgT) ptrLocker() {
+	t.pmu.Lock()
+	t.pmu.Unlock()
+}
+
+func (t *rgT) spPtrRelocks() {
+	go t.ptrRelocks()
+	go t.ptrLocker()
+}
+
+func rgR8(t *rgT) {
+	t.pmu.Lock()
+	t.spPtrRelocks() // +checklocksfail=must not hold t.pmu (
+	t.pmu.Unlock()
+}
+
+// +checklocks:t.mu
+func (t *rgT) annRelocks() {
+	t.mu.Unlock() // +lockgapfail=takes it again
+	rgWork()
+	t.mu.Lock()
+}
+
+func (t *rgT) spAnnRelocks() { go t.annRelocks() } // +checklocksfail=goroutine started by go annRelocks
+
+func rgR9(t *rgT) {
+	t.mu.Lock()
+	t.spAnnRelocks() // +checklocksfail=must not hold t.mu (
+	t.mu.Unlock()
+}
+
+func (t *rgT) spLitTwin() {
+	go func() {
+		t.mu.Unlock() // +checklocksfail=already unlocked
+	}()
+	go t.locker()
+}
+
+func rgR10(t *rgT) {
+	t.mu.Lock()
+	t.spLitTwin() // +checklocksfail=must not hold t.mu (
+	t.mu.Unlock()
+}
+
+func (t *rgT) viaHelper() {
+	rgNop(t)
+	t.mu.Lock()
+	t.mu.Unlock()
+}
+
+func (t *rgT) spViaHelper() { go t.viaHelper() }
+
+func rgR11(t *rgT) {
+	t.mu.Lock()
+	t.spViaHelper() // +checklocksfail=must not hold t.mu (
+	t.mu.Unlock()
+}
+
+func (t *rgT) panicsReleased(c bool) {
+	if c {
+		t.mu.Unlock() // +checklocksfail=already unlocked
+		panic("x")
+	}
+	t.mu.Lock()
+	t.mu.Unlock()
+}
+
+func (t *rgT) spPanicsReleased() { go t.panicsReleased(true) }
+
+func rgR12(t *rgT) {
+	t.mu.Lock()
+	t.spPanicsReleased() // +checklocksfail=must not hold t.mu (
+	t.mu.Unlock()
+}
+
+func (t *rgT) defersHelper() {
+	defer rgNop(t)
+	t.mu.Lock()
+	t.mu.Unlock()
+}
+
+func (t *rgT) spDefersHelper() { go t.defersHelper() }
+
+func rgR13d(t *rgT) {
+	t.mu.Lock()
+	t.spDefersHelper() // +checklocksfail=must not hold t.mu (
+	t.mu.Unlock()
+}
+
+func (t *rgT) goesHelper() {
+	go rgNop(t)
+	t.mu.Lock()
+	t.mu.Unlock()
+}
+
+func (t *rgT) spGoesHelper() { go t.goesHelper() }
+
+func rgR13g(t *rgT) {
+	t.mu.Lock()
+	t.spGoesHelper() // +checklocksfail=must not hold t.mu (
+	t.mu.Unlock()
+}
+
+func rgStartLit(t *rgT) {
+	go func() {
+		t.mu.Unlock() // +checklocksfail=already unlocked
+	}()
+}
+
+func (t *rgT) spStartLit() {
+	rgStartLit(t)
+	go t.locker()
+}
+
+func rgR14(t *rgT) {
+	t.mu.Lock()
+	t.spStartLit() // +checklocksfail=must not hold t.mu (
+	t.mu.Unlock()
+}
+
+func (t *rgT) spNestedLit() {
+	go func() {
+		func() {
+			t.mu.Unlock() // +checklocksfail=already unlocked
+		}()
+		t.mu.Lock()
+		t.mu.Unlock()
+	}()
+	go t.locker()
+}
+
+func rgR15(t *rgT) {
+	t.mu.Lock()
+	t.spNestedLit() // +checklocksfail=must not hold t.mu (
+	t.mu.Unlock()
+}
+
+func (t *rgT) recoversEarly() {
+	defer func() { recover() }()
+	rgWork()
+	t.mu.Lock()
+	t.mu.Unlock()
+}
+
+func (t *rgT) callsRecovers() {
+	t.recoversEarly()
+	t.mu.Unlock() // +checklocksfail=already unlocked
+}
+
+func (t *rgT) spCallsRecovers() { go t.callsRecovers() }
+
+func rgR16(t *rgT) {
+	t.mu.Lock()
+	t.spCallsRecovers() // +checklocksfail=must not hold t.mu (
+	t.mu.Unlock()
+}
+
+func (t *rgT) spMethodExpr() {
+	go (*rgT).relocks(t)
+	go t.locker()
+}
+
+func rgR17(t *rgT) {
+	t.mu.Lock()
+	t.spMethodExpr() // +checklocksfail=must not hold t.mu (
+	t.mu.Unlock()
+}
+
+// Silent: a goroutine that takes the lock first cannot release the caller's lock.
+
+func (t *rgT) lockDefer() {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	rgWork()
+}
+
+func (t *rgT) spLockDefer() { go t.lockDefer() }
+
+func rgS1(t *rgT) {
+	t.mu.Lock()
+	t.spLockDefer()
+	t.mu.Unlock()
+}
+
+func (t *rgT) condLock(c bool) {
+	if c {
+		return
+	}
+	t.mu.Lock()
+	t.mu.Unlock()
+}
+
+func (t *rgT) spCondLock() { go t.condLock(true) }
+
+func rgS2(t *rgT) {
+	t.mu.Lock()
+	t.spCondLock()
+	t.mu.Unlock()
+}
+
+func (t *rgT) clear() {
+	t.mu.Lock()
+	t.mu.Unlock()
+}
+
+func (t *rgT) loopsLocker(n int) {
+	defer t.clear()
+	for i := 0; i < n; i++ {
+		t.locker()
+	}
+}
+
+func (t *rgT) spLoopsLocker() { go t.loopsLocker(2) }
+
+func rgS3(t *rgT) {
+	t.mu.Lock()
+	t.spLoopsLocker()
+	t.mu.Unlock()
+}
+
+func (t *rgT) step() { t.locker() }
+
+func (t *rgT) spStep() { go t.step() }
+
+func rgS4(t *rgT) {
+	t.mu.Lock()
+	t.spStep()
+	t.mu.Unlock()
+}
+
+func (t *rgT) litFirst() {
+	f := func() {
+		t.mu.Lock()
+		t.mu.Unlock()
+	}
+	f()
+	t.mu.Lock()
+	t.mu.Unlock()
+}
+
+func (t *rgT) spLitFirst() { go t.litFirst() }
+
+func rgS5(t *rgT) {
+	t.mu.Lock()
+	t.spLitFirst()
+	t.mu.Unlock()
+}
+
+func (t *rgT) ptrLocks() {
+	t.pmu.Lock()
+	t.pmu.Unlock()
+}
+
+func (t *rgT) spPtrLocks() { go t.ptrLocks() }
+
+func rgS6(t *rgT) {
+	t.pmu.Lock()
+	t.spPtrLocks()
+	t.pmu.Unlock()
+}
+
+func (t *rgT) spLitLocks() {
+	go func() {
+		t.mu.Lock()
+		t.mu.Unlock()
+	}()
+	go t.locker()
+}
+
+func rgS7(t *rgT) {
+	t.mu.Lock()
+	t.spLitLocks()
+	t.mu.Unlock()
+}
+
+func (t *rgT) workFirst() {
+	rgWork()
+	t.mu.Lock()
+	t.mu.Unlock()
+}
+
+func (t *rgT) spWorkFirst() { go t.workFirst() }
+
+func rgS8(t *rgT) {
+	t.mu.Lock()
+	t.spWorkFirst()
+	t.mu.Unlock()
+}
+
+func (t *rgT) spThenSelect(c chan int) {
+	go t.locker()
+	select {
+	case <-c:
+	default:
+	}
+}
+
+func rgS9(t *rgT, c chan int) {
+	t.mu.Lock()
+	t.spThenSelect(c)
+	t.mu.Unlock()
+}
+
+func (t *rgT) rlocks() {
+	t.mu.RLock()
+	t.mu.RUnlock()
+}
+
+func (t *rgT) spRLocks() { go t.rlocks() }
+
+func rgS10w(t *rgT) {
+	t.mu.Lock()
+	t.spRLocks()
+	t.mu.Unlock()
+}
+
+func rgS10r(t *rgT) {
+	t.mu.RLock()
+	t.spRLocks()
+	t.mu.RUnlock()
+}
+
+type rgW struct {
+	mu sync.Mutex
+}
+
+// +checklocksacquire:t.mu
+func (t *rgW) Lock() { t.mu.Lock() }
+
+func (t *rgW) worker() {
+	t.Lock()
+	t.mu.Unlock()
+}
+
+func (t *rgW) spWorker() { go t.worker() }
+
+func rgS11(t *rgW) {
+	t.mu.Lock()
+	t.spWorker()
+	t.mu.Unlock()
+}
+
+// +checklocks:t.mu
+func (t *rgT) spHeld() { go t.locker() }
+
+func rgS12(t *rgT) {
+	t.mu.Lock()
+	t.spHeld()
+	t.mu.Unlock()
+}
+
+// Limit: a deferred release first keeps the report though the goroutine would block first.
+func (t *rgT) deferRelease() {
+	defer t.mu.Unlock()
+	t.mu.Lock()
+}
+
+func (t *rgT) spDeferRelease() { go t.deferRelease() }
+
+func rgL1(t *rgT) {
+	t.mu.Lock()
+	t.spDeferRelease() // +checklocksfail=must not hold t.mu (
+	t.mu.Unlock()
+}
+
+// Limit: a TryLock first keeps the report.
+func (t *rgT) tryFirst() {
+	if t.mu.TryLock() {
+		// Limit: the TryLock branch is not modelled.
+		t.mu.Unlock() // +checklocksfail=already unlocked
+		return
+	}
+	t.mu.Lock()
+	t.mu.Unlock()
+}
+
+func (t *rgT) spTryFirst() { go t.tryFirst() }
+
+func rgL2(t *rgT) {
+	t.mu.Lock()
+	t.spTryFirst() // +checklocksfail=must not hold t.mu (
+	t.mu.Unlock()
+}
+
+// Limit: a go of a capture-free literal handed the receiver keeps the report.
+func (t *rgT) spCaptureFree() {
+	go func(u *rgT) {
+		u.mu.Lock()
+		u.mu.Unlock()
+	}(t)
+	go t.locker()
+}
+
+func rgL3(t *rgT) {
+	t.mu.Lock()
+	t.spCaptureFree() // +checklocksfail=must not hold t.mu (
+	t.mu.Unlock()
+}
+
+// Limit: a call into a cycle keeps the report.
+func (t *rgT) retry(c bool) {
+	if c {
+		t.retry(false)
+	}
+	t.mu.Lock()
+	t.mu.Unlock()
+}
+
+func (t *rgT) spRetry() { go t.retry(true) }
+
+func rgL4(t *rgT) {
+	t.mu.Lock()
+	t.spRetry() // +checklocksfail=must not hold t.mu (
+	t.mu.Unlock()
+}
+
+// Limit: a lock of the same field of a value derived from the receiver first keeps the report.
+func (t *rgT) parentFirst() {
+	t.p.mu.Lock()
+	t.p.mu.Unlock()
+	t.mu.Lock()
+	t.mu.Unlock()
+}
+
+func (t *rgT) spParentFirst() { go t.parentFirst() }
+
+func rgL5(t *rgT) {
+	t.mu.Lock()
+	t.spParentFirst() // +checklocksfail=must not hold t.mu (
+	t.mu.Unlock()
+}
+
+// Limit: a releasing literal created before the first lock keeps the report.
+func (t *rgT) litCreated() {
+	f := func() {
+		t.mu.Unlock() // +checklocksfail=already unlocked
+	}
+	t.mu.Lock()
+	t.mu.Unlock()
+	_ = f
+}
+
+func (t *rgT) spLitCreated() { go t.litCreated() }
+
+func rgL6(t *rgT) {
+	t.mu.Lock()
+	t.spLitCreated() // +checklocksfail=must not hold t.mu (
+	t.mu.Unlock()
+}
+
+// Limit: a releasing method value created before the first lock keeps the report.
+func (t *rgT) valueCreated() {
+	f := t.unlocks
+	t.mu.Lock()
+	t.mu.Unlock()
+	_ = f
+}
+
+func (t *rgT) spValueCreated() { go t.valueCreated() }
+
+func rgL7(t *rgT) {
+	t.mu.Lock()
+	t.spValueCreated() // +checklocksfail=must not hold t.mu (
+	t.mu.Unlock()
+}
+
+type rgCache struct{ n int }
+
+func (c *rgCache) Lock()   {}
+func (c *rgCache) Unlock() {}
+
+type rgC struct {
+	mu    sync.Mutex
+	pmu   *sync.Mutex
+	l     sync.Locker
+	cache rgCache
+	wg    sync.WaitGroup
+	x     int
+}
+
+func rgRel(m *sync.Mutex) {}
+
+func rgCWork(ctx context.Context) {}
+
+func (t *rgC) locker() {
+	t.mu.Lock()
+	t.mu.Unlock()
+}
+
+// Silent: a deferred call that may recover caps the summary at clean, not dead.
+func (t *rgC) cancelFirst() {
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	rgCWork(ctx)
+	t.mu.Lock()
+	defer t.mu.Unlock()
+}
+
+func (t *rgC) spCancelFirst() { go t.cancelFirst() }
+
+func rgS13(t *rgC) {
+	t.mu.Lock()
+	t.spCancelFirst()
+	t.mu.Unlock()
+}
+
+func (t *rgC) wgFirst() {
+	defer t.wg.Done()
+	t.mu.Lock()
+	t.mu.Unlock()
+}
+
+func (t *rgC) spWgFirst() { go t.wgFirst() }
+
+func rgS14m(t *rgC) {
+	t.mu.Lock()
+	t.spWgFirst()
+	t.mu.Unlock()
+}
+
+func (t *rgC) spWgLit() {
+	go func() {
+		defer t.wg.Done()
+		t.mu.Lock()
+		t.mu.Unlock()
+	}()
+	go t.locker()
+}
+
+func rgS14l(t *rgC) {
+	t.mu.Lock()
+	t.spWgLit()
+	t.mu.Unlock()
+}
+
+func (t *rgC) recoverFirst() {
+	defer func() { recover() }()
+	t.mu.Lock()
+	t.mu.Unlock()
+}
+
+func (t *rgC) spRecoverFirst() { go t.recoverFirst() }
+
+func rgS15(t *rgC) {
+	t.mu.Lock()
+	t.spRecoverFirst()
+	t.mu.Unlock()
+}
+
+func (t *rgC) recoverRelocks() {
+	defer func() { recover() }()
+	t.mu.Unlock() // +checklocksfail=already unlocked +lockgapfail=taken again
+	t.mu.Lock()
+} // +checklocksfail=return with unexpected locks held
+
+func (t *rgC) spRecoverRelocks() { go t.recoverRelocks() }
+
+func rgR22(t *rgC) {
+	t.mu.Lock()
+	t.spRecoverRelocks() // +checklocksfail=must not hold t.mu (
+	t.mu.Unlock()
+}
+
+func (t *rgC) cancelRelocks() {
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	rgCWork(ctx)
+	t.mu.Unlock() // +checklocksfail=already unlocked +lockgapfail=taken again
+	t.mu.Lock()
+} // +checklocksfail=return with unexpected locks held
+
+func (t *rgC) spCancelRelocks() { go t.cancelRelocks() }
+
+func rgR23(t *rgC) {
+	t.mu.Lock()
+	t.spCancelRelocks() // +checklocksfail=must not hold t.mu (
+	t.mu.Unlock()
+}
+
+// A lock address taken before the first acquire is judged per use.
+func (t *rgC) addrLocks() {
+	mu := &t.mu
+	mu.Lock()
+	defer mu.Unlock()
+}
+
+func (t *rgC) spAddrLocks() { go t.addrLocks() }
+
+func rgS16(t *rgC) {
+	t.mu.Lock()
+	t.spAddrLocks()
+	t.mu.Unlock()
+}
+
+func (t *rgC) loadedLocks() {
+	l := t.pmu
+	l.Lock()
+	defer l.Unlock()
+}
+
+func (t *rgC) spLoadedLocks() { go t.loadedLocks() }
+
+func rgS17(t *rgC) {
+	t.pmu.Lock()
+	t.spLoadedLocks()
+	t.pmu.Unlock()
+}
+
+func (t *rgC) addrRelocks() {
+	mu := &t.mu
+	mu.Unlock() // +checklocksfail=already unlocked +lockgapfail=taken again
+	mu.Lock()
+} // +checklocksfail=return with unexpected locks held
+
+func (t *rgC) spAddrRelocks() { go t.addrRelocks() }
+
+func rgR18(t *rgC) {
+	t.mu.Lock()
+	t.spAddrRelocks() // +checklocksfail=must not hold t.mu (
+	t.mu.Unlock()
+}
+
+func (t *rgC) addrHandedOff() {
+	mu := &t.mu
+	rgRel(mu)
+	mu.Lock()
+	mu.Unlock()
+}
+
+func (t *rgC) spAddrHandedOff() { go t.addrHandedOff() }
+
+func rgR24(t *rgC) {
+	t.mu.Lock()
+	t.spAddrHandedOff() // +checklocksfail=must not hold t.mu (
+	t.mu.Unlock()
+}
+
+func (t *rgC) loadedHandedOff() {
+	l := t.pmu
+	rgRel(l)
+	l.Lock()
+	l.Unlock()
+}
+
+func (t *rgC) spLoadedHandedOff() { go t.loadedHandedOff() }
+
+func rgR25(t *rgC) {
+	t.pmu.Lock()
+	t.spLoadedHandedOff() // +checklocksfail=must not hold t.pmu (
+	t.pmu.Unlock()
+}
+
+func (t *rgC) addrPhi(c bool) {
+	mu := &t.mu
+	if c {
+		mu = new(sync.Mutex)
+	}
+	mu.Unlock() // +checklocksfail=already unlocked
+	t.mu.Lock()
+	t.mu.Unlock()
+}
+
+func (t *rgC) spAddrPhi() { go t.addrPhi(true) }
+
+func rgR26(t *rgC) {
+	t.mu.Lock()
+	t.spAddrPhi() // +checklocksfail=must not hold t.mu (
+	t.mu.Unlock()
+}
+
+// An extra hand-off of the receiver, a lock operation on it and a store through it keep the report.
+func (t *rgC) pass(o *rgC) { rgUnlockIt(o) }
+
+func rgUnlockIt(o *rgC) {}
+
+func (t *rgC) passesSelf() {
+	t.pass(t)
+	t.mu.Lock()
+	t.mu.Unlock()
+}
+
+func (t *rgC) spPassesSelf() { go t.passesSelf() }
+
+func rgR19(t *rgC) {
+	t.mu.Lock()
+	t.spPassesSelf() // +checklocksfail=must not hold t.mu (
+	t.mu.Unlock()
+}
+
+func (t *rgC) goesPassSelf() {
+	go t.pass(t)
+	t.mu.Lock()
+	t.mu.Unlock()
+}
+
+func (t *rgC) spGoesPassSelf() { go t.goesPassSelf() }
+
+func rgR19g(t *rgC) {
+	t.mu.Lock()
+	t.spGoesPassSelf() // +checklocksfail=must not hold t.mu (
+	t.mu.Unlock()
+}
+
+type rgK struct {
+	mu sync.Mutex
+}
+
+func (t *rgK) Lock() { t.mu.Lock() } // +checklocksfail=return with unexpected locks held
+
+func (t *rgK) Unlock() { t.mu.Unlock() } // +checklocksfail=already unlocked
+
+func (t *rgK) viaLocker() {
+	sync.Locker(t).Unlock() // +checklocksfail=already unlocked
+	t.mu.Lock()
+	t.mu.Unlock()
+}
+
+func (t *rgK) spViaLocker() { go t.viaLocker() }
+
+func rgR20(t *rgK) {
+	t.mu.Lock()
+	t.spViaLocker() // +checklocksfail=must not hold t.mu (
+	t.mu.Unlock()
+}
+
+type rgZ struct {
+	mu sync.Mutex
+	x  int
+}
+
+func (t *rgZ) resets() {
+	*t = rgZ{}
+	t.mu.Lock()
+	t.mu.Unlock()
+}
+
+func (t *rgZ) spResets() { go t.resets() }
+
+func rgR21(t *rgZ) {
+	t.mu.Lock()
+	t.spResets() // +checklocksfail=must not hold t.mu (
+	t.mu.Unlock()
+}
+
+func (t *rgZ) captures() {
+	f := func() { _ = t.x }
+	t.mu.Lock()
+	f()
+	t.mu.Unlock()
+}
+
+func rgReadX(t *rgZ) int { return t.x }
+
+func (t *rgZ) spCaptures() { go t.captures() }
+
+func rgS19(t *rgZ) {
+	t.mu.Lock()
+	t.spCaptures()
+	t.mu.Unlock()
+}
+
+// Limit: a function named like an acquire that is not a lock operation keeps the report.
+func (t *rgC) cacheFirst() {
+	t.cache.Lock()
+	t.cache.Unlock()
+	t.mu.Lock()
+	t.mu.Unlock()
+}
+
+func (t *rgC) spCacheFirst() { go t.cacheFirst() }
+
+func rgL8(t *rgC) {
+	t.mu.Lock()
+	t.spCacheFirst() // +checklocksfail=must not hold t.mu (
+	t.mu.Unlock()
+}
+
+// Limit: an interface lock field keeps the report.
+func (t *rgC) ifaceFirst() {
+	t.l.Lock()
+	t.l.Unlock()
+}
+
+func (t *rgC) spIfaceFirst() { go t.ifaceFirst() }
+
+func rgL9(t *rgC) {
+	t.l.Lock()
+	t.spIfaceFirst() // +checklocksfail=must not hold t.l (
+	t.l.Unlock()
+}
+
+// Limit: a use of a pointer lock field other than to lock it keeps the report.
+func (t *rgC) nilChecked() {
+	if t.pmu != nil {
+		t.pmu.Lock()
+		t.pmu.Unlock()
+	}
+}
+
+func (t *rgC) spNilChecked() { go t.nilChecked() }
+
+func rgL10(t *rgC) {
+	t.pmu.Lock()
+	t.spNilChecked() // +checklocksfail=must not hold t.pmu (
+	t.pmu.Unlock()
+}
+
+var rgF func()
+
+// Limit: an own method that defers a function value is never taken to lock first.
+func (t *rgC) lockIt() {
+	defer rgF()
+	t.mu.Lock()
+} // +checklocksfail=return with unexpected locks held
+
+func (t *rgC) worker() {
+	t.lockIt()
+	t.mu.Unlock() // +checklocksfail=already unlocked
+}
+
+func (t *rgC) spWorker() { go t.worker() }
+
+func rgL11(t *rgC) {
+	t.mu.Lock()
+	t.spWorker() // +checklocksfail=must not hold t.mu (
+	t.mu.Unlock()
+}
+
+// A lock operation on the receiver itself takes its own method's answer.
+type rgPMutex struct{ mu, aux sync.Mutex }
+
+func (t *rgPMutex) Lock()   { t.mu.Lock() }   // +checklocksfail=return with unexpected locks held
+func (t *rgPMutex) Unlock() { t.mu.Unlock() } // +checklocksfail=already unlocked
+
+func (t *rgPMutex) worker() {
+	t.Lock()
+	t.aux.Lock()
+	t.aux.Unlock()
+	t.Unlock()
+}
+
+func (t *rgPMutex) spWorker() { go t.worker() }
+
+func rgS20(t *rgPMutex) {
+	t.aux.Lock()
+	t.spWorker()
+	t.aux.Unlock()
+}
+
+func (t *rgPMutex) unlockFirst() {
+	t.Unlock() // +checklocksfail=already unlocked
+	t.mu.Lock()
+	t.mu.Unlock()
+}
+
+func (t *rgPMutex) spUnlockFirst() { go t.unlockFirst() }
+
+func rgR31(t *rgPMutex) {
+	t.mu.Lock()
+	t.spUnlockFirst() // +checklocksfail=must not hold t.mu (
+	t.mu.Unlock()
+}
+
+// Only a store through the receiver is a store to the receiver; a rebind of it is not.
+type rgXW struct {
+	mu sync.Mutex
+	x  int // +checklocksfail=may require checklocks annotation for mu, used with lock held 100% of the time
+}
+
+func (t *rgXW) locker() {
+	t.mu.Lock()
+	t.mu.Unlock()
+}
+
+func (t *rgXW) rebinds() {
+	go func() {
+		t = &rgXW{}
+		t.mu.Lock()
+		t.mu.Unlock()
+	}()
+	go t.locker()
+}
+
+func rgS21(t *rgXW) {
+	t.mu.Lock()
+	t.rebinds()
+	t.mu.Unlock()
+}
+
+func (t *rgXW) cellResets() {
+	go func() {
+		*t = rgXW{}
+		t.mu.Lock()
+		t.mu.Unlock()
+	}()
+	go t.locker()
+}
+
+func rgR27(t *rgXW) {
+	t.mu.Lock()
+	t.cellResets() // +checklocksfail=must not hold t.mu (
+	t.mu.Unlock()
+}
+
+func (t *rgXW) storeFirst() {
+	f := func() { _ = t.x }
+	*t = rgXW{}
+	t.mu.Lock()
+	f()
+	t.mu.Unlock()
+}
+
+func (t *rgXW) spStoreFirst() { go t.storeFirst() }
+
+func rgR28(t *rgXW) {
+	t.mu.Lock()
+	t.spStoreFirst() // +checklocksfail=must not hold t.mu (
+	t.mu.Unlock()
+}
+
+func (t *rgXW) storeInClosure() {
+	f := func() { *t = rgXW{} }
+	f()
+	t.mu.Lock()
+	t.mu.Unlock()
+}
+
+func (t *rgXW) spStoreInClosure() { go t.storeInClosure() }
+
+func rgR28l(t *rgXW) {
+	t.mu.Lock()
+	t.spStoreInClosure() // +checklocksfail=must not hold t.mu (
+	t.mu.Unlock()
+}
+
+// A call, defer or go of a function held in a field of the receiver may release the lock unseen.
+type rgCB struct {
+	mu     sync.Mutex
+	x      int
+	onDone func()
+	conn   io.Closer
+}
+
+func (t *rgCB) deferredFn() {
+	defer t.onDone()
+	if t.x > 0 {
+		return
+	}
+	t.mu.Lock()
+	t.mu.Unlock()
+}
+
+func (t *rgCB) spDeferredFn() { go t.deferredFn() }
+
+func rgR29(t *rgCB) {
+	t.mu.Lock()
+	t.spDeferredFn() // +checklocksfail=must not hold t.mu (
+	t.mu.Unlock()
+}
+
+func (t *rgCB) calledFn() {
+	t.onDone()
+	t.mu.Lock()
+	t.mu.Unlock()
+}
+
+func (t *rgCB) spCalledFn() { go t.calledFn() }
+
+func rgR30(t *rgCB) {
+	t.mu.Lock()
+	t.spCalledFn() // +checklocksfail=must not hold t.mu (
+	t.mu.Unlock()
+}
+
+func (t *rgCB) startedFn() {
+	go t.onDone()
+	t.mu.Lock()
+	t.mu.Unlock()
+}
+
+func (t *rgCB) spStartedFn() { go t.startedFn() }
+
+func rgR30g(t *rgCB) {
+	t.mu.Lock()
+	t.spStartedFn() // +checklocksfail=must not hold t.mu (
+	t.mu.Unlock()
+}
+
+func (t *rgCB) closesFirst() {
+	defer t.conn.Close()
+	t.mu.Lock()
+	t.mu.Unlock()
+}
+
+func (t *rgCB) spClosesFirst() { go t.closesFirst() }
+
+// Limit: an interface method of a field is not seen.
+func rgS22(t *rgCB) {
+	t.mu.Lock()
+	t.spClosesFirst()
+	t.mu.Unlock()
+}
+
+func (t *rgCB) cancelCaptured(c bool) {
+	var cancel func()
+	if c {
+		cancel = func() {}
+	}
+	f := func() { cancel() }
+	defer cancel()
+	f()
+	t.mu.Lock()
+	t.mu.Unlock()
+}
+
+func (t *rgCB) spCancelCaptured() { go t.cancelCaptured(true) }
+
+func rgS23(t *rgCB) {
+	t.mu.Lock()
+	t.spCancelCaptured()
+	t.mu.Unlock()
+}
+
+// Limit: a receiver handed inside a variadic argument is not seen.
+func (t *rgC) passAll(os ...*rgC) {
+	for _, o := range os {
+		rgUnlockIt(o)
+	}
+}
+
+func (t *rgC) passesVariadic() {
+	t.passAll(t)
+	t.mu.Lock()
+	t.mu.Unlock()
+}
+
+func (t *rgC) spPassesVariadic() { go t.passesVariadic() }
+
+func rgL12(t *rgC) {
+	t.mu.Lock()
+	t.spPassesVariadic()
+	t.mu.Unlock()
 }

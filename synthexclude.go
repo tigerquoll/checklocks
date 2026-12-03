@@ -71,9 +71,10 @@ func (pc *passContext) synthesizeExcludes(fns []*ssa.Function) {
 	found := pc.selfLockFixpoint(rs, fns, false)
 	foundNoGo := pc.selfLockFixpoint(newResolver(), fns, true)
 	pc.markReadReach(fns, found)
+	acq := newAcquireFirst(pc)
 	kept := make(map[*ssa.Function]map[int]selfLock, len(found))
 	for fn, locks := range found {
-		kept[fn] = pc.withoutSpawnOnly(fn, locks, found, foundNoGo)
+		kept[fn] = pc.withoutSpawnOnly(fn, locks, found, foundNoGo, acq)
 	}
 	readers := pc.relockReaders(fns, found, kept)
 	for fn, locks := range kept {

@@ -65,7 +65,12 @@ function is not followed.
 
 A method whose use of a lock is only in goroutines it starts with `go`, and
 which never waits afterwards, gets no derived exclusion: the goroutine blocks
-until the caller releases, and nothing deadlocks. The check is default-deny. It
+until the caller releases, and nothing deadlocks. That holds only for a goroutine
+that cannot release the lock before taking it: on every path through the method it
+starts, the first thing the derivation sees done to the lock is a plain `Lock`,
+`RLock` or `NestedLock`, a call of a method of the same receiver that does the same,
+or nothing. A `go` of anything else handed the receiver, such as a method that
+unlocks and relocks the lock, keeps the derived exclusion. The check is default-deny. It
 follows the receiver, its lock addresses and closures over them through the
 method and the functions it hands them to; whatever it does not recognise
 keeps the derived exclusion.
@@ -133,10 +138,47 @@ value is not seen; a call named Wait in any of these forms is.
     value, and a call named like an acquire (`Lock`, `RLock`, `NestedLock`,
     `TryLock`, `TryRLock`) other than a plain `sync` mutex field of the receiver
     taken before the spawn keep the report.
+*   A goroutine keeps the report even if it would block first when, before its
+    first lock, it defers a release, calls `TryLock`, calls into a cycle, calls
+    a function or method named like an acquire (`Lock`, `RLock`, `NestedLock`,
+    `TryLock`, `TryRLock`) that is neither a lock operation on a lock nor a
+    method of the receiver with a body, hands the lock's address to a call or
+    uses it other than to lock it (such as `sync.NewCond(&t.mu)` or
+    `if t.pmu != nil`), or uses an interface-typed lock field or the receiver as
+    an interface lock (`sync.Locker(t)`), overwrites the receiver (`*t = T{}`),
+    or calls, defers or starts a function read straight from a field of the
+    receiver (`defer t.cancel()`, `_ = t.now()`, or `cb := t.cb; cb()` inside
+    the goroutine), whether itself, in a method of the receiver it calls or
+    defers, or in a function literal it creates, even one it runs only after the
+    lock; and when an own method it calls defers a call that could recover, that
+    method is never taken to lock first; so does a `go` of a function, a
+    function value or a capture-free literal handed the receiver, a releasing
+    literal or method value created before the first lock, a lock of the same
+    field of another value of the receiver's type first, and a hand-off of the
+    receiver before the first lock, including a call handing it to a function
+    that is not a method of the receiver. Before the first lock, a goroutine
+    that hands on only part of the receiver, a value loaded from it, or stores
+    or sends it is not seen to release, and nor is what a goroutine that
+    read-locks first does to a caller holding the lock for reading; nor is a
+    callback reached through a nested field, a merged value or an interface
+    method of a field, a store through a merged value that may be the receiver,
+    a callback promoted from an embedded struct or reached through a pointer
+    field, a callback held in an element of a slice, map or array field, a
+    callback read from the receiver before the `go` statement and captured by
+    the goroutine or passed to it, a callback run by a method of its own
+    function type or handed to another function, a function held in a field that
+    the method itself starts with `go`, a method value of the receiver used as
+    an interface lock, or a receiver handed inside a variadic argument, slice or
+    struct.
 *   Release-first changes the answer only for acquires and releases today's
     derivation sees. A lock taken or released inside a function or interface
-    method handed the receiver, part of it, a parameter or nothing from it is
-    not seen, wherever it stands.
+    method handed part of the receiver, a parameter or nothing from it is not
+    seen, wherever it stands. Three exceptions keep the report: handing the
+    lock's own address to a call anywhere in a method that unlocks and relocks
+    the lock, or before the first lock in a goroutine the method starts; and, in
+    such a goroutine before its first lock, handing on the receiver itself or
+    calling, deferring or starting a function read straight from a field of the
+    receiver.
 
 `-checklocks.synthexcludes` (default true) turns the derivation on;
 `-checklocks.synthexcludes=false` turns it off.

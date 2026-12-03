@@ -25,7 +25,7 @@ import (
 // unseen, cannot be called by a holder of that lock in any mode. Anything not
 // proven keeps the exclusion of a method that reads the lock.
 
-// readState orders what a path has done: dead, nothing seen yet, or read-locked.
+// readState orders what a path has done: dead, nothing seen yet, or locked.
 type readState int8
 
 const (
@@ -134,7 +134,27 @@ func (pc *passContext) readsOnEveryPath(e *relockEngine, k relockKey, reach map[
 	}
 	site := &readSite{pc: pc, recv: recv, st: st, field: k.field, reach: reach}
 
-	reachable := make([]bool, len(fn.Blocks))
+	out, reachable := flowBlocks(fn, site.block)
+	returned := false
+	for _, b := range fn.Blocks {
+		if !reachable[b.Index] {
+			continue
+		}
+		if _, ok := b.Instrs[len(b.Instrs)-1].(*ssa.Return); ok {
+			if out[b.Index] != readProven {
+				return false
+			}
+			returned = true
+		}
+	}
+	return returned
+}
+
+// flowBlocks solves a forward must-dataflow over the reachable blocks of fn: the
+// entry starts clean, a join takes the lowest state of its reachable predecessors, and
+// transfer moves a state across a block.
+func flowBlocks(fn *ssa.Function, transfer func(*ssa.BasicBlock, readState) readState) (out []readState, reachable []bool) {
+	reachable = make([]bool, len(fn.Blocks))
 	work := []*ssa.BasicBlock{fn.Blocks[0]}
 	reachable[0] = true
 	for len(work) > 0 {
@@ -147,7 +167,7 @@ func (pc *passContext) readsOnEveryPath(e *relockEngine, k relockKey, reach map[
 			}
 		}
 	}
-	out := make([]readState, len(fn.Blocks))
+	out = make([]readState, len(fn.Blocks))
 	for i := range out {
 		out[i] = readProven
 	}
@@ -166,25 +186,13 @@ func (pc *passContext) readsOnEveryPath(e *relockEngine, k relockKey, reach map[
 					in = out[p.Index]
 				}
 			}
-			if s := site.block(b, in); s != out[b.Index] {
+			if s := transfer(b, in); s != out[b.Index] {
 				out[b.Index] = s
 				changed = true
 			}
 		}
 	}
-	returned := false
-	for _, b := range fn.Blocks {
-		if !reachable[b.Index] {
-			continue
-		}
-		if _, ok := b.Instrs[len(b.Instrs)-1].(*ssa.Return); ok {
-			if out[b.Index] != readProven {
-				return false
-			}
-			returned = true
-		}
-	}
-	return returned
+	return out, reachable
 }
 
 // block moves a state across a block.

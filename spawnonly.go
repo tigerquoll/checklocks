@@ -30,10 +30,10 @@ import (
 
 // withoutSpawnOnly drops from locks those a method takes only in goroutines it
 // starts and does not wait for.
-func (pc *passContext) withoutSpawnOnly(fn *ssa.Function, locks map[int]selfLock, found, foundNoGo map[*ssa.Function]map[int]selfLock) map[int]selfLock {
+func (pc *passContext) withoutSpawnOnly(fn *ssa.Function, locks map[int]selfLock, found, foundNoGo map[*ssa.Function]map[int]selfLock, acq *acquireFirst) map[int]selfLock {
 	kept := locks
 	for index := range locks {
-		if _, direct := foundNoGo[fn][index]; direct || !pc.spawnOnly(fn, index, found) {
+		if _, direct := foundNoGo[fn][index]; direct || !pc.spawnOnly(fn, index, found, acq) {
 			continue
 		}
 		if len(kept) == len(locks) {
@@ -60,6 +60,7 @@ type spawnGate struct {
 	st    *types.Struct
 	field int
 	found map[*ssa.Function]map[int]selfLock
+	acq   *acquireFirst
 
 	ptrs   map[ssa.Value]bool
 	cells  map[ssa.Value]bool
@@ -75,7 +76,7 @@ type spawnGate struct {
 }
 
 // spawnOnly reports whether every acquire of the lock field in m is in a goroutine m starts and nothing m runs afterwards can wait for it.
-func (pc *passContext) spawnOnly(m *ssa.Function, field int, found map[*ssa.Function]map[int]selfLock) bool {
+func (pc *passContext) spawnOnly(m *ssa.Function, field int, found map[*ssa.Function]map[int]selfLock, acq *acquireFirst) bool {
 	recv := receiverStruct(m)
 	if recv == nil {
 		return false
@@ -93,7 +94,7 @@ func (pc *passContext) spawnOnly(m *ssa.Function, field int, found map[*ssa.Func
 		return false
 	}
 	g := &spawnGate{
-		pc: pc, m: m, named: named, st: st, field: field, found: found,
+		pc: pc, m: m, named: named, st: st, field: field, found: found, acq: acq,
 		ptrs:   make(map[ssa.Value]bool),
 		cells:  make(map[ssa.Value]bool),
 		gated:  make(map[*ssa.Function]ssa.Value),
@@ -248,6 +249,9 @@ func (g *spawnGate) useClosure(v ssa.Value, fn *ssa.Function, fv *ssa.FreeVar) b
 				return false
 			}
 			if _, spawned := r.(*ssa.Go); spawned {
+				if !g.goLiteralOK(fn) {
+					return false
+				}
 				continue
 			}
 			g.callee[call] = fn
@@ -278,8 +282,7 @@ func (g *spawnGate) useAsArg(call ssa.CallInstruction, v ssa.Value) bool {
 		return false
 	}
 	if goCall, ok := call.(*ssa.Go); ok {
-		g.noteGoSpawn(goCall, idx, v)
-		return true
+		return g.noteGoSpawn(goCall, idx, v)
 	}
 	callee, ok := common.Value.(*ssa.Function)
 	if !ok || callee.Pkg != g.m.Pkg || callee.Synthetic != "" || idx >= len(callee.Params) || !types.Identical(callee.Params[idx].Type(), v.Type()) {
@@ -289,15 +292,31 @@ func (g *spawnGate) useAsArg(call ssa.CallInstruction, v ssa.Value) bool {
 	return g.gate(callee, callee.Params[idx])
 }
 
-// noteGoSpawn records a "go" of a method of the receiver that takes the lock.
-func (g *spawnGate) noteGoSpawn(call *ssa.Go, idx int, v ssa.Value) {
+// noteGoSpawn accepts only a "go" of a method of the receiver that cannot release the
+// lock before taking it, and records it as a spawn point when it takes the lock.
+func (g *spawnGate) noteGoSpawn(call *ssa.Go, idx int, v ssa.Value) bool {
 	callee, ok := call.Call.Value.(*ssa.Function)
 	if !ok || idx != 0 || callee.Signature.Recv() == nil || len(callee.Params) == 0 || !types.Identical(callee.Params[0].Type(), v.Type()) {
-		return
+		return false
+	}
+	if g.acq.summary(callee, callee.Params[0], g.field) == readDead {
+		return false
 	}
 	if _, takes := g.found[callee][g.field]; takes {
 		g.spawns[call] = true
 	}
+	return true
+}
+
+// goLiteralOK reports whether a literal started with "go" cannot release the lock
+// before taking it. It is read against the receiver its outermost function was gated on.
+func (g *spawnGate) goLiteralOK(lit *ssa.Function) bool {
+	outer := lit
+	for outer.Parent() != nil {
+		outer = outer.Parent()
+	}
+	root, ok := g.gated[outer].(*ssa.Parameter)
+	return ok && g.acq.summary(lit, root, g.field) != readDead
 }
 
 // useField checks the address of a field of the receiver. Only the address of
@@ -760,5 +779,201 @@ func (g *spawnGate) callOK(call ssa.CallInstruction) bool {
 		}
 	}
 	g.bodyOK[callee] = true
+	return true
+}
+
+// acquireFirst summarises, per function and lock field, whether the function can release
+// the lock before it first takes it. A summary is dead if it can release first, proven if every
+// return follows an acquire that no recovery can skip, and clean otherwise.
+type acquireFirst struct {
+	e      *relockEngine
+	memo   map[acqKey]readState
+	active map[acqKey]bool
+}
+
+// acqKey is one summary: a function or literal, the receiver it is read against, and the lock field.
+type acqKey struct {
+	fn    *ssa.Function
+	recv  *ssa.Parameter
+	field int
+}
+
+func newAcquireFirst(pc *passContext) *acquireFirst {
+	return &acquireFirst{
+		e:      &relockEngine{pc: pc, rs: newResolver()},
+		memo:   make(map[acqKey]readState),
+		active: make(map[acqKey]bool),
+	}
+}
+
+// summary returns the summary of fn against recv. A call into a cycle is dead.
+func (a *acquireFirst) summary(fn *ssa.Function, recv *ssa.Parameter, field int) readState {
+	k := acqKey{fn, recv, field}
+	if s, ok := a.memo[k]; ok {
+		return s
+	}
+	if recv == nil || a.active[k] || len(fn.Blocks) == 0 {
+		return readDead
+	}
+	a.active[k] = true
+	out, reachable := flowBlocks(fn, func(b *ssa.BasicBlock, s readState) readState {
+		for _, inst := range b.Instrs {
+			if s != readClean {
+				break
+			}
+			s = a.step(recv, field, inst)
+		}
+		return s
+	})
+	delete(a.active, k)
+	res := readProven
+	capped := fn.Recover != nil && !a.e.deferSafe(fn)
+	returned := false
+	for _, b := range fn.Blocks {
+		if !reachable[b.Index] {
+			continue
+		}
+		if out[b.Index] == readDead {
+			res = readDead
+			break
+		}
+		if _, ok := b.Instrs[len(b.Instrs)-1].(*ssa.Return); ok {
+			returned = true
+			if out[b.Index] != readProven {
+				res = readClean
+			}
+		}
+	}
+	if res == readProven && (!returned || capped) {
+		res = readClean
+	}
+	a.memo[k] = res
+	return res
+}
+
+// step moves a path that has not yet touched the lock across one instruction.
+func (a *acquireFirst) step(recv *ssa.Parameter, field int, inst ssa.Instruction) readState {
+	e := a.e
+	switch x := inst.(type) {
+	case *ssa.FieldAddr:
+		if x.Field == field && e.strayLockUse(x, recv) && !lockOpsOnly(e.pc, x) {
+			return readDead
+		}
+		return readClean
+	case *ssa.Store:
+		if types.Identical(x.Addr.Type(), recv.Type()) && e.rs.isReceiver(x.Addr, recv) {
+			return readDead
+		}
+		return readClean
+	case *ssa.MakeClosure:
+		if anon, ok := x.Fn.(*ssa.Function); ok && anon.Parent() != nil {
+			return unlessDead(a.summary(anon, recv, field))
+		}
+		if callee := e.boundOwnMethod(x, recv); callee != nil {
+			return unlessDead(a.summary(callee, receiverStruct(callee), field))
+		}
+		return readClean
+	}
+	call, ok := inst.(ssa.CallInstruction)
+	if !ok {
+		return readClean
+	}
+	_, plain := inst.(*ssa.Call)
+	common := call.Common()
+	if heldInReceiver(e, common, recv) {
+		return readDead
+	}
+	callee := e.ownCallee(common, recv)
+	hasBody := callee != nil && len(callee.Blocks) > 0
+	if _, op, rv, ok := lockCallSite(e.pc.pass, common); ok {
+		fa, ok := underlyingFieldAddr(rv)
+		if !ok && e.rs.isReceiver(rv, recv) {
+			if !hasBody {
+				return readDead
+			}
+			return a.ownCall(callee, common, recv, field, plain)
+		}
+		if !ok || fa.Field != field {
+			return readClean
+		}
+		if !e.rs.isReceiver(fa.X, recv) {
+			if types.Identical(deref(fa.X.Type()), deref(recv.Type())) {
+				return readDead
+			}
+			return readClean
+		}
+		if plain && op == opAcquire {
+			return readProven
+		}
+		return readDead
+	}
+	if hasBody {
+		return a.ownCall(callee, common, recv, field, plain)
+	}
+	if lockNamedCall(common) || e.handsReceiver(common, recv) {
+		return readDead
+	}
+	return readClean
+}
+
+// ownCall judges a call of an own method with a body: dead if it hands the receiver on or its
+// summary is dead, the summary if the call is plain, and clean otherwise.
+func (a *acquireFirst) ownCall(callee *ssa.Function, common *ssa.CallCommon, recv *ssa.Parameter, field int, plain bool) readState {
+	if slices.ContainsFunc(common.Args[1:], func(v ssa.Value) bool { return a.e.rs.isReceiver(v, recv) }) {
+		return readDead
+	}
+	s := a.summary(callee, receiverStruct(callee), field)
+	if s == readDead || plain {
+		return s
+	}
+	return readClean
+}
+
+// heldInReceiver reports whether a call's function value is loaded from a field of the receiver.
+func heldInReceiver(e *relockEngine, common *ssa.CallCommon, recv *ssa.Parameter) bool {
+	load, ok := common.Value.(*ssa.UnOp)
+	if !ok || common.Method != nil || load.Op != token.MUL {
+		return false
+	}
+	fa, ok := load.X.(*ssa.FieldAddr)
+	return ok && e.rs.isReceiver(fa.X, recv)
+}
+
+// unlessDead maps a summary to the state after creating the function it describes.
+func unlessDead(s readState) readState {
+	if s == readDead {
+		return readDead
+	}
+	return readClean
+}
+
+// lockOpsOnly reports whether the address of a lock field is used only as the lock of calls
+// or defers of lock operations, directly or through a pointer loaded from a pointer field.
+func lockOpsOnly(pc *passContext, fa *ssa.FieldAddr) bool {
+	_, isPtr := types.Unalias(deref(fa.Type())).(*types.Pointer)
+	return onlyLockOps(pc, fa, isPtr)
+}
+
+func onlyLockOps(pc *passContext, v ssa.Value, loads bool) bool {
+	refs := v.Referrers()
+	if refs == nil {
+		return true
+	}
+	for _, r := range *refs {
+		switch x := r.(type) {
+		case *ssa.DebugRef:
+		case *ssa.Call, *ssa.Defer:
+			common := r.(ssa.CallInstruction).Common()
+			if _, _, rv, ok := lockCallSite(pc.pass, common); !ok || common.Method != nil || rv != v || slices.Contains(common.Args[1:], v) {
+				return false
+			}
+		case *ssa.UnOp:
+			if !loads || x.Op != token.MUL || !onlyLockOps(pc, x, false) {
+				return false
+			}
+		default:
+			return false
+		}
+	}
 	return true
 }
