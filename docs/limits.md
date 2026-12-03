@@ -53,6 +53,9 @@ A lock taken and released under the same condition is still held after the join
 as far as the analysis can tell, so a call after it to a method that excludes
 the lock is reported, for a caller holding it in either mode.
 
+A lock the caller holds and another goroutine releases is still held as far as
+the analysis can tell, so a call to a method that excludes it is reported.
+
 ## Unexported global locks
 
 An unexported global lock is enforceable only within the package that declares

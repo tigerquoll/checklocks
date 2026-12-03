@@ -545,6 +545,59 @@ func rrCallSelects(t *rrChan) {
 	t.mu.RUnlock()
 }
 
+// A send or a receive alone is unseen; close and a select with default cannot wait.
+
+func (t *rrChan) sendOnly() {
+	t.ch <- t
+	t.mu.RLock()
+	defer t.mu.RUnlock()
+}
+
+func rrCallSendOnly(t *rrChan) {
+	t.mu.RLock()
+	t.sendOnly()
+	t.mu.RUnlock()
+}
+
+func (t *rrChan) recvOnly() {
+	<-t.done
+	t.mu.RLock()
+	defer t.mu.RUnlock()
+}
+
+func rrCallRecvOnly(t *rrChan) {
+	t.mu.RLock()
+	t.recvOnly()
+	t.mu.RUnlock()
+}
+
+func (t *rrChan) closes() {
+	close(t.done)
+	t.mu.RLock()
+	defer t.mu.RUnlock()
+}
+
+func rrCallCloses(t *rrChan) {
+	t.mu.RLock()
+	t.closes() // +checklocksfail=must not hold t.mu (
+	t.mu.RUnlock()
+}
+
+func (t *rrChan) polls() {
+	select {
+	case t.ch <- t:
+	default:
+	}
+	t.mu.RLock()
+	defer t.mu.RUnlock()
+}
+
+func rrCallPolls(t *rrChan) {
+	t.mu.RLock()
+	t.polls() // +checklocksfail=must not hold t.mu (
+	t.mu.RUnlock()
+}
+
 // The caller's lock state is merged at the join, so the report is a known limit.
 
 func rrCondRead(t *rrT, c bool) { // +checklocksfail=incompatible return states

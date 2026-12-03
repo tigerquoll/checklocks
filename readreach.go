@@ -196,6 +196,8 @@ func (r *readSite) block(b *ssa.BasicBlock, s readState) readState {
 		switch x := inst.(type) {
 		case *ssa.Call:
 			s = r.call(x)
+		// A wait (send, receive, blocking select) or a started goroutine is unseen;
+		// close and a select with default cannot wait.
 		case *ssa.Go, *ssa.Send:
 			s = readDead
 		case *ssa.Select:
@@ -224,6 +226,7 @@ func (r *readSite) isFieldAddr(v ssa.Value, field int) bool {
 // call returns the state after a call made while nothing is yet seen.
 func (r *readSite) call(c *ssa.Call) readState {
 	common := c.Common()
+	// Builtins are a closed class and none of them waits.
 	if _, ok := common.Value.(*ssa.Builtin); ok {
 		return readClean
 	}
