@@ -66,8 +66,13 @@ func (pc *passContext) synthesizeExcludes(fns []*ssa.Function) {
 	rs := newResolver()
 	found := pc.selfLockFixpoint(rs, fns, false)
 	foundNoGo := pc.selfLockFixpoint(newResolver(), fns, true)
+	kept := make(map[*ssa.Function]map[int]selfLock, len(found))
 	for fn, locks := range found {
-		pc.exportSynthesizedExcludes(fn, pc.withoutSpawnOnly(fn, locks, found, foundNoGo))
+		kept[fn] = pc.withoutSpawnOnly(fn, locks, found, foundNoGo)
+	}
+	readers := pc.relockReaders(fns, found, kept)
+	for fn, locks := range kept {
+		pc.exportSynthesizedExcludes(fn, locks, readers[fn])
 	}
 	pc.dumpSynthFacts(fns)
 	rs.shadowReport(pc.pass.Pkg.Path())
@@ -263,29 +268,37 @@ func receiverStruct(fn *ssa.Function) *ssa.Parameter {
 }
 
 // exportSynthesizedExcludes adds the derived exclusions to a method's facts.
-//
-// An annotation on the method wins: a lock it is declared to hold on entry is
-// not one it acquires. A declared exclusion on the same lock is kept, and only
-// widened where the derived one is broader.
-func (pc *passContext) exportSynthesizedExcludes(fn *ssa.Function, locks map[int]selfLock) {
+func (pc *passContext) exportSynthesizedExcludes(fn *ssa.Function, locks map[int]selfLock, readers map[int]bool) {
+	funcObj, lff, _, changed := pc.planSynthesizedExcludes(fn, locks, readers)
+	if changed {
+		pc.pass.ExportObjectFact(funcObj, lff)
+	}
+}
+
+// planSynthesizedExcludes returns a method's facts with its derived exclusions
+// and the locks whose exclusion is new. An annotation on the method wins; a
+// lock in readers is excluded only for callers holding it for reading.
+func (pc *passContext) planSynthesizedExcludes(fn *ssa.Function, locks map[int]selfLock, readers map[int]bool) (*types.Func, *lockFunctionFacts, map[int]bool, bool) {
 	obj := fn.Object()
 	if obj == nil {
-		return
+		return nil, nil, nil, false
 	}
 	funcObj, ok := obj.(*types.Func)
 	if !ok {
-		return
+		return nil, nil, nil, false
 	}
 	var lff lockFunctionFacts
 	pc.importLockFunctionFacts(funcObj, &lff)
 	if lff.Ignore {
-		return
+		return nil, nil, nil, false
 	}
 	recv := receiverStruct(fn)
 	structType, ok := resolveStruct(recv.Type())
 	if !ok {
-		return
+		return nil, nil, nil, false
 	}
+	lff.ExcludedOnEntry = maps.Clone(lff.ExcludedOnEntry)
+	created := make(map[int]bool)
 	fk := &frameKeys{fn: fn}
 	held := make(map[pathKey]struct{})
 	for _, m := range []map[string]functionGuardInfo{lff.HeldOnEntry, lff.HeldOnExit} {
@@ -336,13 +349,13 @@ func (pc *passContext) exportSynthesizedExcludes(fn *ssa.Function, locks map[int
 			// A writer excludes a caller holding the lock in any
 			// mode; a reader only excludes one holding it for
 			// writing.
-			Exclusive: !sl.exclusive,
+			Exclusive:   !sl.exclusive,
+			ReadersOnly: readers[index],
 		}
+		created[index] = true
 		changed = true
 	}
-	if changed {
-		pc.pass.ExportObjectFact(funcObj, &lff)
-	}
+	return funcObj, &lff, created, changed
 }
 
 // closureCaptures returns the free variables of an anonymous function bound to

@@ -80,7 +80,7 @@ func callDefersCall(r *relocker) {
 	r.mu.Unlock()
 }
 
-// A lock dropped and taken back is an acquisition like any other.
+// A lock dropped and taken back leaves a caller holding it for writing alone.
 
 func (r *relocker) dropsAndRetakes() {
 	r.mu.Unlock() // +checklocksfail=already unlocked +lockgapfail=taken again
@@ -90,7 +90,7 @@ func (r *relocker) dropsAndRetakes() {
 
 func callDropsAndRetakes(r *relocker) {
 	r.mu.Lock()
-	r.dropsAndRetakes() // +checklocksfail=must not hold
+	r.dropsAndRetakes()
 	r.mu.Unlock()
 }
 
@@ -105,7 +105,7 @@ func (r *relocker) dropsAndRetakesWithClosure() {
 
 func callDropsAndRetakesWithClosure(r *relocker) {
 	r.mu.Lock()
-	r.dropsAndRetakesWithClosure() // +checklocksfail=must not hold
+	r.dropsAndRetakesWithClosure()
 	r.mu.Unlock()
 }
 
@@ -148,7 +148,7 @@ func (r *relocker) relocksInLoop() { // +checklocksfail=incompatible return stat
 
 func callRelocksInLoop(r *relocker) {
 	r.mu.Lock()
-	r.relocksInLoop() // +checklocksfail=must not hold
+	r.relocksInLoop()
 	r.mu.Unlock()
 }
 
@@ -310,7 +310,7 @@ func (r *relocker) relocksTwice() {
 
 func callRelocksTwice(r *relocker) {
 	r.mu.Lock()
-	r.relocksTwice() // +checklocksfail=must not hold
+	r.relocksTwice()
 	r.mu.Unlock()
 }
 
@@ -324,7 +324,7 @@ func (r *relocker) dropsAroundUnrelatedClosure(x *int) {
 
 func callDropsAroundUnrelatedClosure(r *relocker, x *int) {
 	r.mu.Lock()
-	r.dropsAroundUnrelatedClosure(x) // +checklocksfail=must not hold
+	r.dropsAroundUnrelatedClosure(x)
 	r.mu.Unlock()
 }
 

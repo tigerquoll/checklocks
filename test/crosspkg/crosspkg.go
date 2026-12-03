@@ -132,3 +132,13 @@ type CrossBox struct {
 }
 
 func NewCrossBox() *CrossBox { return &CrossBox{} }
+
+// RelockGuarded has a method that unlocks and relocks its own lock.
+type RelockGuarded struct {
+	Mu sync.RWMutex
+}
+
+func (r *RelockGuarded) Relock() {
+	r.Mu.Unlock() // +checklocksfail=already unlocked +lockgapfail=taken again
+	r.Mu.Lock()
+} // +checklocksfail=return with unexpected locks held

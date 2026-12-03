@@ -433,28 +433,45 @@ func (g *spawnGate) callAllowed(common *ssa.CallCommon) bool {
 		return true
 	}
 	if common.IsInvoke() {
-		return common.Method.Name() != "Wait" && g.lockNamedOK(common, common.Method.Name())
+		return common.Method.Name() != "Wait" && g.lockNamedOK(common)
 	}
 	callee := common.StaticCallee()
 	if callee == nil || strings.HasSuffix(callee.Name(), "$bound") || waitsCallee(callee) {
 		return false
 	}
-	name := strings.TrimSuffix(callee.Name(), "$thunk")
-	if obj := callee.Object(); obj != nil {
-		name = obj.Name()
-	}
-	return g.lockNamedOK(common, name)
+	return g.lockNamedOK(common)
 }
 
 // lockNamedOK refuses a call named like an acquire unless it is a recognised one that
 // otherAcquireOK accepts.
-func (g *spawnGate) lockNamedOK(common *ssa.CallCommon, name string) bool {
-	if lockOpName(name) == opAcquire || name == "TryLock" || name == "TryRLock" {
+func (g *spawnGate) lockNamedOK(common *ssa.CallCommon) bool {
+	if lockNamedCall(common) {
 		if _, acquire := g.acquireOf(common); !acquire {
 			return false
 		}
 	}
 	return g.otherAcquireOK(common)
+}
+
+// lockNamedCall reports whether a call carries the name of an acquire or a try-lock.
+func lockNamedCall(common *ssa.CallCommon) bool {
+	name := calledName(common)
+	return lockOpName(name) == opAcquire || name == "TryLock" || name == "TryRLock"
+}
+
+// calledName returns the name of the function or method a call names.
+func calledName(common *ssa.CallCommon) string {
+	if common.Method != nil {
+		return common.Method.Name()
+	}
+	callee := common.StaticCallee()
+	if callee == nil {
+		return ""
+	}
+	if obj := callee.Object(); obj != nil {
+		return obj.Name()
+	}
+	return strings.TrimSuffix(strings.TrimSuffix(callee.Name(), "$thunk"), "$bound")
 }
 
 // waitsCallee reports whether a static callee is a Wait method, or its bound or

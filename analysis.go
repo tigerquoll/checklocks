@@ -821,26 +821,7 @@ func (pc *passContext) checkFunctionCall(site callSite, wc *walkContext, fn *typ
 	}
 
 	// Check that excluded locks are not held on entry.
-	for _, g := range resolveGuards(ls, lff.ExcludedOnEntry, nil, resolve) {
-		if g.rv.unavailable {
-			// The lock has no object in this package, so it cannot
-			// be held here; see globalGuard.resolveCommon.
-			continue
-		}
-		p, held := ls.isHeld(g.rv, g.fg.Exclusive)
-		pc.decide(at, callExcluded, !held, g.fieldName, fn.Name())
-		if held {
-			if !forced && !lff.Ignore {
-				if g.fg.Exclusive {
-					pc.maybeFailLocks(ls, callPos, "must not hold %s exclusively (%s) to call %s, but held (locks: %s)", g.fieldName, p.String(), fn.Name(), ls.String())
-				} else {
-					pc.maybeFailLocks(ls, callPos, "must not hold %s (%s) to call %s, but held (locks: %s)", g.fieldName, p.String(), fn.Name(), ls.String())
-				}
-			} else {
-				pc.suppressed()
-			}
-		}
-	}
+	pc.checkExcludedOnEntry(at, ls, lff, fn, forced, resolve)
 
 	// Check that what is passed to a parameter declared to arrive unpublished is an
 	// object nothing else can reach yet. This is the other half of the check that makes

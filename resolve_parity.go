@@ -115,7 +115,7 @@ func (pc *passContext) dumpSynthFacts(fns []*ssa.Function) {
 			m    map[string]functionGuardInfo
 		}{{"HE", lff.HeldOnEntry}, {"HX", lff.HeldOnExit}, {"XE", lff.ExcludedOnEntry}} {
 			for key, g := range sec.m {
-				lines = append(lines, fmt.Sprintf("%s %s %q %s excl=%v", obj.FullName(), sec.name, key, dumpGuard(g.Resolver), g.Exclusive))
+				lines = append(lines, fmt.Sprintf("%s %s %q %s excl=%v ro=%v", obj.FullName(), sec.name, key, dumpGuard(g.Resolver), g.Exclusive, g.ReadersOnly))
 			}
 		}
 		if lff.Ignore {

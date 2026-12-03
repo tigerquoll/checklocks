@@ -768,16 +768,17 @@ func caller(t *target) {
 ```
 
 A method that takes the **write** lock excludes a caller holding it in any
-mode. One that takes only the **read** lock excludes a caller holding it for
-writing, which is what `+checklocksexcludewrite` says.
+mode, unless it releases and retakes the lock (below). One that takes only the
+**read** lock excludes a caller holding it for writing, which is what
+`+checklocksexcludewrite` says.
 
 The derivation travels: a method that reaches the lock through another method
 of the same receiver takes it too, resolved to a fixpoint over the package.
 
 This is sounder than the annotation it replaces. A self-acquiring method has no
-legitimate caller holding the lock, so a method that was never annotated was
-not exempt from the rule, it was unchecked. Deriving it closes those gaps
-instead of preserving them.
+legitimate caller holding the lock, unless it releases and retakes the lock
+(below), so a method that was never annotated was not exempt from the rule, it
+was unchecked. Deriving it closes those gaps instead of preserving them.
 
 Nothing here counts call sites. The derivation is from the lock the body takes,
 never from how often the method happens to be called under one; inferring a
@@ -803,6 +804,14 @@ until the caller releases, and nothing deadlocks. The check is default-deny. It
 follows the receiver, its lock addresses and closures over them through the
 method and the functions it hands them to; whatever it does not recognise
 keeps the derived exclusion.
+
+A method that unlocks its receiver's lock and locks it again, with nothing else
+the derivation sees touching the lock, and holds it for writing again at every return, is meant to
+be called with the lock held for writing. It excludes only a caller holding the
+lock for reading, reported as `must not hold t.mu for reading`. A caller
+holding it for writing is silent, and so is one holding it for reading when the
+method unlocks and then read-locks, as before. A method that only calls such a
+method while holding the lock is treated the same way.
 
 #### What is not derived
 
@@ -831,6 +840,10 @@ keeps the derived exclusion.
     value, and a call named like an acquire (`Lock`, `RLock`, `NestedLock`,
     `TryLock`, `TryRLock`) other than a plain `sync` mutex field of the receiver
     taken before the spawn keep the report.
+*   Release-first changes the answer only for acquires and releases today's
+    derivation sees. A lock taken or released inside a function or interface
+    method handed the receiver, part of it, a parameter or nothing from it is
+    not seen, wherever it stands.
 
 `-checklocks.synthexcludes` (default true) turns the derivation on;
 `-checklocks.synthexcludes=false` turns it off.

@@ -385,6 +385,10 @@ type functionGuardInfo struct {
 
 	// Exclusive indicates an exclusive lock is required or excluded.
 	Exclusive bool
+
+	// ReadersOnly, with Exclusive unset, excludes only a caller holding the
+	// lock for reading. A reader that ignores it sees the stricter exclusion.
+	ReadersOnly bool
 }
 
 // lockFunctionFacts apply on every method.

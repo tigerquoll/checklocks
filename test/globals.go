@@ -275,3 +275,15 @@ func testCrosspkgPtrGlobalExcludeInvalid() {
 	crosspkg.CallPtrGuard() // +checklocksfail
 	crosspkg.PtrGuard.Mu.Unlock()
 }
+
+// A relocking method of another package excludes only callers holding the lock for reading.
+
+// +checklocks:r.Mu
+func crossRelockWrite(r *crosspkg.RelockGuarded) {
+	r.Relock()
+}
+
+// +checklocksread:r.Mu
+func crossRelockRead(r *crosspkg.RelockGuarded) {
+	r.Relock() // +checklocksfail=for reading
+}
