@@ -96,15 +96,19 @@ func (pc *passContext) testedAcquire(block *ssa.BasicBlock) (resultTest, bool) {
 	if onTrue {
 		rt.success = block.Succs[0]
 	}
+	direct := &call.Call
+	if c := boundCall(direct); c != nil {
+		direct = c
+	}
 	if !compared {
-		recv, ok := tryLockRecv(pc, &call.Call)
-		if !ok || !tryLockShape(&call.Call) {
+		recv, ok := tryLockRecv(pc, direct)
+		if !ok || !tryLockShape(direct) {
 			return resultTest{}, false
 		}
-		rt.recv, rt.try, rt.exclusive = recv, true, tryLockName(&call.Call) == "TryLock"
+		rt.recv, rt.try, rt.exclusive = recv, true, tryLockName(direct) == "TryLock"
 		return rt, true
 	}
-	fn, op, recv, ok := lockCallSite(pc.pass, &call.Call)
+	fn, op, recv, ok := lockCallSite(pc.pass, direct)
 	if !ok || op != opAcquire || !lastResultIsError(call.Call.Signature()) {
 		return resultTest{}, false
 	}

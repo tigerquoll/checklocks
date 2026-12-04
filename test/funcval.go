@@ -1,0 +1,272 @@
+// Copyright 2026 The checklocks Authors.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+// A bound method value called directly has its method's lock effect when its receiver is stable.
+
+package test
+
+import (
+	"context"
+	"sync"
+)
+
+type fvT struct {
+	mu sync.Mutex
+	rw sync.RWMutex
+	// +checklocks:mu
+	x int
+	// +checklocks:rw
+	y int
+}
+
+func fvSink(func()) {}
+
+// T1: an unlock through a method value releases the lock.
+func fvUnlockValue(t *fvT) {
+	t.mu.Lock()
+	u := t.mu.Unlock
+	t.x = 1
+	u()
+}
+
+func fvUnlockDefer(t *fvT) {
+	t.mu.Lock()
+	u := t.mu.Unlock
+	defer u()
+	t.x = 1
+}
+
+func fvUnlockDirect(t *fvT) {
+	t.mu.Lock()
+	t.x = 1
+	t.mu.Unlock()
+}
+
+type fvC struct {
+	mu CtxMutex
+	// +checklocks:mu
+	x int
+}
+
+// T2: the failure edge of an error-returning acquire through a method value drops the lock.
+func fvCtxValue(c *fvC, ctx context.Context) {
+	l := c.mu.Lock
+	if err := l(ctx); err != nil {
+		c.x = 1 // +checklocksfail
+		return
+	}
+	c.x = 2
+	c.mu.Unlock()
+}
+
+func fvCtxDirect(c *fvC, ctx context.Context) {
+	if err := c.mu.Lock(ctx); err != nil {
+		c.x = 1 // +checklocksfail
+		return
+	}
+	c.x = 2
+	c.mu.Unlock()
+}
+
+// T3: a read unlock and a sync.Locker method value act as the direct calls.
+func fvRUnlockValue(t *fvT) {
+	t.rw.RLock()
+	r := t.rw.RUnlock
+	_ = t.y
+	r()
+}
+
+func fvRUnlockDirect(t *fvT) {
+	t.rw.RLock()
+	_ = t.y
+	t.rw.RUnlock()
+}
+
+type fvL struct {
+	L sync.Locker
+	// +checklocks:L
+	x int
+}
+
+func fvLockerValue(t *fvL) {
+	l := t.L.Lock
+	l()
+	t.x = 1
+	t.L.Unlock()
+}
+
+func fvLockerDirect(t *fvL) {
+	t.L.Lock()
+	t.x = 1
+	t.L.Unlock()
+}
+
+// T3b: a TryLock through a method value holds the lock on the success edge only.
+func fvTryValue(t *fvT) {
+	tl := t.mu.TryLock
+	if !tl() {
+		t.x = 2 // +checklocksfail
+		return
+	}
+	t.x = 1
+	t.mu.Unlock()
+}
+
+func fvTryDirect(t *fvT) {
+	if !t.mu.TryLock() {
+		t.x = 2 // +checklocksfail
+		return
+	}
+	t.x = 1
+	t.mu.Unlock()
+}
+
+type fvF struct {
+	mu sync.Mutex
+	n  int
+}
+
+// get2 locks only when lock is true.
+func (f *fvF) get2(lock bool, other bool) {
+	if lock {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+	}
+	if other {
+		f.n++
+	}
+}
+
+// T3c: the flag arguments of a method value's call line up with the method's parameters.
+func fvFlagValue(f *fvF) {
+	f.mu.Lock()
+	g := f.get2
+	g(true, false) // +checklocksfail=must not hold f.mu (
+	f.mu.Unlock()
+}
+
+func fvFlagDirect(f *fvF) {
+	f.mu.Lock()
+	f.get2(true, false) // +checklocksfail=must not hold f.mu (
+	f.mu.Unlock()
+}
+
+func fvFlagSkip(f *fvF) {
+	f.mu.Lock()
+	g := f.get2
+	g(false, true)
+	f.mu.Unlock()
+}
+
+type fvS struct {
+	mu sync.Mutex
+	// +checklocks:mu
+	x int
+}
+
+// +checklocks:s.mu
+func (s *fvS) Seq(yield func(int) bool) { yield(s.x) }
+
+// T3d: a range-over-func through a method value is walked once.
+func fvRangeValue(s *fvS) {
+	s.mu.Lock()
+	for v := range s.Seq {
+		_ = v
+	}
+	s.mu.Unlock()
+}
+
+type fvW struct{ p *fvT }
+
+// T4: the receiver is read through a cell stored before the call.
+func fvCellStored(a, b *fvT) {
+	t := a
+	fvSink(func() { _ = t })
+	a.mu.Lock()
+	u := t.mu.Unlock
+	t = b
+	b.mu.Lock()
+	u()
+	a.mu.Unlock()
+} // +checklocksfail=return with unexpected locks held
+
+var fvG *fvT
+
+// T5: the receiver is a load that a store in the function can change.
+func fvGlobalStored(a, b *fvT) {
+	fvG = a
+	a.mu.Lock()
+	u := fvG.mu.Unlock
+	fvG = b
+	b.mu.Lock()
+	u()
+	a.mu.Unlock()
+} // +checklocksfail=return with unexpected locks held
+
+func fvFieldStoredViaAddr(w *fvW, a, b *fvT) {
+	w.p = a
+	a.mu.Lock()
+	q := &w.p
+	u := (*q).mu.Unlock
+	*q = b
+	b.mu.Lock()
+	u()
+	a.mu.Unlock()
+} // +checklocksfail=return with unexpected locks held
+
+func fvFieldStored(w *fvW, b *fvT) {
+	u := w.p.mu.Unlock
+	w.p = b
+	w.p.mu.Lock()
+	u()
+} // +checklocksfail=return with unexpected locks held
+
+func fvSliceStored(xs []*fvT, b *fvT) {
+	u := xs[0].mu.Unlock
+	xs[0] = b
+	xs[0].mu.Lock()
+	u()
+} // +checklocksfail=return with unexpected locks held
+
+func fvMapStored(m map[int]*fvT, b *fvT) {
+	u := m[0].mu.Unlock
+	m[0] = b
+	m[0].mu.Lock()
+	u()
+} // +checklocksfail=return with unexpected locks held
+
+type fvObj struct {
+	mu sync.Mutex
+	// +checklocks:mu
+	n int
+}
+
+var fvPublished = &fvObj{}
+
+type fvTaker struct{ k int }
+
+// +checklocksfresh:p
+func (t *fvTaker) take(p *fvObj) { p.n = 1 }
+
+// T6: a method value of a fresh-checked method is judged as the direct call is.
+func fvFreshValue(t *fvTaker) {
+	f := t.take
+	f(&fvObj{})
+	f(fvPublished) // +checklocksfail=requires an unpublished object
+}
+
+func fvFreshDirect(t *fvTaker) {
+	t.take(&fvObj{})
+	t.take(fvPublished) // +checklocksfail=requires an unpublished object
+}

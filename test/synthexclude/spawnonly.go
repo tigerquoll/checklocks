@@ -717,7 +717,7 @@ func (t *spT) condLockValue() {
 	l := spGCond.L.Lock
 	l()
 	go t.locks()
-}
+} // +checklocksfail=return with unexpected locks held
 
 func callCondLockValue(t *spT) {
 	t.mu.Lock()

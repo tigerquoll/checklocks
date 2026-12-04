@@ -232,7 +232,7 @@ func rmWriteRelocksThenUnlocks(t *rmT) {
 
 func (t *rmT) relocksViaMethodValue() {
 	u := t.mu.Unlock
-	u()
+	u() // +checklocksfail=already unlocked
 	t.mu.Lock()
 } // +checklocksfail=return with unexpected locks held
 
@@ -246,7 +246,7 @@ func (t *rmT) relocksThenMethodValue() {
 	t.mu.Lock()
 	u := t.mu.Unlock
 	u()
-	t.mu.Lock() // +checklocksfail=already locked
+	t.mu.Lock()
 } // +checklocksfail=return with unexpected locks held
 
 // +checklocks:t.mu
@@ -472,7 +472,7 @@ func rmWriteRelocksDefersRecover(t *rmT) {
 
 func (t *rmT) relocksDefersMethodValue() {
 	f := t.locker
-	defer f()
+	defer f()     // +checklocksfail=must not hold t.mu (
 	t.mu.Unlock() // +checklocksfail=already unlocked +lockgapfail=taken again
 	t.mu.Lock()
 } // +checklocksfail=return with unexpected locks held
@@ -598,7 +598,7 @@ func (t *rmT) relocksThenBoundLocker() {
 	t.mu.Unlock() // +checklocksfail=already unlocked +lockgapfail=taken again
 	t.mu.Lock()
 	f := t.locker
-	f()
+	f() // +checklocksfail=must not hold t.mu (
 } // +checklocksfail=return with unexpected locks held
 
 // +checklocks:t.mu

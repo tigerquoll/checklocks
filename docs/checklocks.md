@@ -518,12 +518,15 @@ reported at the body's closing brace.
 ### Diagnostics with no source position
 
 `-checklocks.wrappers` (default true) reports diagnostics that have no source
-position. These are about the call inside a bound-method wrapper (a method value
-such as `f := t.M`): a lock-op method value other than one a declared function
-only returns, a method value of an annotated non-lock method (escaping or called
-locally), except one of a `+checklocksfresh` method, which is reported at its calls
-or, used any other way, at the selector; a lock-op method value whose method has a
-precondition; and the
+position. A method value (`f := t.M`) called directly, with `f()` or `defer f()`,
+acts as the direct call `t.M()` where its receiver is stable: built from
+parameters, captured variables and fields of them that no store in the function
+can change. Where it is not stable, the call is checked through the bound-method
+wrapper, and the diagnostics are about the call inside it: a lock-op method value
+other than one a declared function only returns, a method value of an annotated
+non-lock method (escaping or called locally), except one of a `+checklocksfresh`
+method, which is reported at its calls or, used any other way, at the selector; a
+lock-op method value whose method has a precondition; and the
 recover block of a `+checklocksreturnsfresh` function with a `defer`.
 An ignore on the enclosing function suppresses the wrapper ones, and
 `-checklocks.wrappers=false` drops them when the output must be clean.

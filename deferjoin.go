@@ -156,7 +156,7 @@ func (pc *passContext) through(block *ssa.BasicBlock, s deferStack) deferStack {
 func runsLiteral(d *ssa.Defer) bool {
 	switch v := d.Common().Value.(type) {
 	case *ssa.MakeClosure:
-		return true
+		return boundCall(d.Common()) == nil
 	case *ssa.Function:
 		return v.Object() == nil
 	}

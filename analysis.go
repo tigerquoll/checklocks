@@ -482,6 +482,7 @@ func (pc *passContext) checkGlobalAccess(wc *walkContext, inst ssa.Instruction, 
 
 func (pc *passContext) checkCall(site callSite, wc *walkContext, ls *lockState) {
 	pc.recordHeld(site.instr, site.run, wc, ls)
+	site.common = boundCall(site.Common())
 	lff := wc.lff
 	// A range-over-func body runs only during the iterator call, so it is walked here with
 	// the locks held at the call. The caller continues with the locks it had before.
@@ -821,7 +822,7 @@ func (pc *passContext) checkFunctionCall(site callSite, wc *walkContext, fn *typ
 	}
 
 	// Check that excluded locks are not held on entry.
-	pc.checkExcludedOnEntry(at, ls, lff, fn, forced, resolve)
+	pc.checkExcludedOnEntry(at, site.Common(), ls, lff, fn, forced, resolve)
 
 	// Check that what is passed to a parameter declared to arrive unpublished is an
 	// object nothing else can reach yet. This is the other half of the check that makes
@@ -1216,6 +1217,9 @@ type callSite struct {
 	kind  siteKind
 	instr ssa.CallInstruction
 
+	// common replaces the instruction's CallCommon: the direct call a method value's call stands for.
+	common *ssa.CallCommon
+
 	// run is the return that runs a deferred call; nil at a panic and elsewhere.
 	run *ssa.RunDefers
 }
@@ -1243,6 +1247,9 @@ func (s callSite) Pos() token.Pos {
 func (s callSite) Common() *ssa.CallCommon {
 	if s.instr == nil {
 		return nil
+	}
+	if s.common != nil {
+		return s.common
 	}
 	return s.instr.Common()
 }

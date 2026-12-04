@@ -611,16 +611,12 @@ func (ft *flagTable) fact(k relockKey) *FlagFact {
 // judgeFlagCall adjusts a derived exclusion by the arguments of the call: skipped
 // when one is the constant its method skips the lock under, and the exclusion
 // widened to any mode when the method reads on take.
-func judgeFlagCall(at decisionAt, fg functionGuardInfo) (functionGuardInfo, bool) {
+func judgeFlagCall(common *ssa.CallCommon, fg functionGuardInfo) (functionGuardInfo, bool) {
 	ff := fg.Flag
-	if ff == nil {
+	if ff == nil || common == nil || common.IsInvoke() {
 		return fg, false
 	}
-	call, ok := at.inst.(ssa.CallInstruction)
-	if !ok || call.Common().IsInvoke() {
-		return fg, false
-	}
-	args := call.Common().Args
+	args := common.Args
 	for _, s := range ff.Skip {
 		if s.Param < len(args) {
 			if v, ok := boolConst(args[s.Param]); ok && v == s.Val {

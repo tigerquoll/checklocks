@@ -54,9 +54,10 @@ range), for an enclosing function at a panic inside a function literal it
 calls, or at the enclosing function's return for a deferred call written in the
 body of a range-over-func loop. The locks held when a function leaves through a
 recovered panic are not checked. At a panic, a deferred function literal is
-checked as if `recover` returned nil, a deferred call through a method value is
-checked without its receiver, and a captured flag that guards a deferred unlock
-is not followed, so each can give a false report there. A deferred call that
+checked as if `recover` returned nil, a deferred call through a method value
+whose receiver is not stable is checked without its receiver, and a captured flag
+that guards a deferred unlock is not followed, so each can give a false report
+there. A deferred call that
 runs at both a return and a panic is reported once for each set of locks held.
 Checking a deferred call at a panic can turn a lock-state answer at that defer
 to unknown, also at a return. A deferred named call run at a panic records no

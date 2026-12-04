@@ -53,12 +53,12 @@ func exclusionBreach(ls *lockState, rv resolvedValue, fg functionGuardInfo) (pat
 }
 
 // checkExcludedOnEntry reports each lock a callee excludes that the caller holds.
-func (pc *passContext) checkExcludedOnEntry(at decisionAt, ls *lockState, lff *lockFunctionFacts, fn *types.Func, forced bool, resolve func(functionGuardInfo) resolvedValue) {
+func (pc *passContext) checkExcludedOnEntry(at decisionAt, common *ssa.CallCommon, ls *lockState, lff *lockFunctionFacts, fn *types.Func, forced bool, resolve func(functionGuardInfo) resolvedValue) {
 	for _, g := range resolveGuards(ls, lff.ExcludedOnEntry, nil, resolve) {
 		if g.rv.unavailable {
 			continue
 		}
-		fg, skipped := judgeFlagCall(at, g.fg)
+		fg, skipped := judgeFlagCall(common, g.fg)
 		var path lockPath
 		var format string
 		breached := false

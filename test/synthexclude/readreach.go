@@ -236,7 +236,7 @@ func rrCallClosureDropsFirst(t *rrT) {
 
 func (t *rrT) valueDropsFirst() {
 	u := t.mu.RUnlock
-	u()
+	u() // +checklocksfail=already unlocked
 	t.mu.RLock()
 	defer t.mu.RUnlock()
 }
