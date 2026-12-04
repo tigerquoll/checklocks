@@ -519,10 +519,10 @@ reported at the body's closing brace.
 
 `-checklocks.wrappers` (default true) reports diagnostics that have no source
 position. A method value (`f := t.M`) called directly, with `f()` or `defer f()`,
-acts as the direct call `t.M()` where its receiver is stable: built from
-parameters, captured variables and fields of them that no store in the function
-can change. Where it is not stable, the call is checked through the bound-method
-wrapper, and the diagnostics are about the call inside it: a lock-op method value
+acts as the direct call `t.M()` when its receiver reads no memory, or when it is a
+release made next to the acquire of the same lock with no store to what the
+receiver reads. Otherwise the call is checked through the bound-method wrapper,
+and the diagnostics are about the call inside it: a lock-op method value
 other than one a declared function only returns, a method value of an annotated
 non-lock method (escaping or called locally), except one of a `+checklocksfresh`
 method, which is reported at its calls or, used any other way, at the selector; a

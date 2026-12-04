@@ -44,7 +44,7 @@ func (pc *passContext) runDefers(run *ssa.RunDefers, wc *walkContext, ls *lockSt
 		ran = append(ran, d)
 	})
 	inexact := failed || slices.ContainsFunc(st.defers, func(d *ssa.Defer) bool {
-		return runsLiteral(d) || pc.cfgOf(d.Parent()).cyclic[d.Block()]
+		return pc.runsLiteral(d) || pc.cfgOf(d.Parent()).cyclic[d.Block()]
 	})
 	if pc.emit != emitReplay {
 		pc.statDeferMay(n)

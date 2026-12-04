@@ -482,7 +482,9 @@ func (pc *passContext) checkGlobalAccess(wc *walkContext, inst ssa.Instruction, 
 
 func (pc *passContext) checkCall(site callSite, wc *walkContext, ls *lockState) {
 	pc.recordHeld(site.instr, site.run, wc, ls)
-	site.common = boundCall(site.Common())
+	if site.instr != nil {
+		site.common = pc.boundCall(site.instr)
+	}
 	lff := wc.lff
 	// A range-over-func body runs only during the iterator call, so it is walked here with
 	// the locks held at the call. The caller continues with the locks it had before.

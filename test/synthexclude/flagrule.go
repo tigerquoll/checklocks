@@ -476,7 +476,7 @@ func fgReadAfterCall(t *fgT) {
 	t.mu.RUnlock()
 }
 
-// Limit: a call through a method value keeps the answer it had.
+// A call through a method value is judged by its argument, as the direct call is.
 
 func fgReadBound(t *fgT) {
 	t.mu.RLock()

@@ -15,8 +15,10 @@
 package checklocks
 
 import (
+	"go/constant"
 	"go/token"
 	"go/types"
+	"maps"
 	"slices"
 
 	"golang.org/x/tools/go/ssa"
@@ -24,33 +26,34 @@ import (
 
 // boundCall returns the direct call that a call of a method value stands for. It is nil for any
 // other call, and where the receiver may not name the same lock at the call as where the value was made.
-func boundCall(common *ssa.CallCommon) *ssa.CallCommon {
-	if common == nil {
-		return nil
-	}
+func (pc *passContext) boundCall(call ssa.CallInstruction) *ssa.CallCommon {
+	common := call.Common()
 	mc, ok := common.Value.(*ssa.MakeClosure)
 	if !ok {
 		return nil
 	}
-	bf := mc.Fn.(*ssa.Function)
-	if !isBoundMethod(bf) || len(common.Args) != len(bf.Params) {
+	if !isBoundMethod(mc.Fn.(*ssa.Function)) {
 		return nil
 	}
+	out := bindCall(common, mc)
+	if out == nil || !pc.receiverHolds(call, mc, out) {
+		return nil
+	}
+	return out
+}
+
+// bindCall returns the call the wrapper of mc makes, with its receiver and parameters replaced by
+// the binding of mc and the arguments of common.
+func bindCall(common *ssa.CallCommon, mc *ssa.MakeClosure) *ssa.CallCommon {
+	bf := mc.Fn.(*ssa.Function)
 	var inner *ssa.CallCommon
 	for _, b := range bf.Blocks {
 		for _, in := range b.Instrs {
-			if c, ok := in.(*ssa.Call); ok {
-				if inner != nil {
-					return nil
-				}
+			if c, ok := in.(*ssa.Call); ok && inner == nil {
 				inner = c.Common()
 			}
 		}
 	}
-	if inner == nil || !(&receiverFamily{fn: mc.Parent()}).stable(mc.Bindings[0]) {
-		return nil
-	}
-	ok = true
 	remap := func(v ssa.Value) ssa.Value {
 		switch x := v.(type) {
 		case *ssa.FreeVar:
@@ -59,12 +62,11 @@ func boundCall(common *ssa.CallCommon) *ssa.CallCommon {
 			if i := slices.Index(bf.Params, x); i >= 0 {
 				return common.Args[i]
 			}
-		case ssa.Instruction:
-			if x.Parent() == bf {
-				ok = false
-			}
 		}
 		return v
+	}
+	if inner == nil {
+		return nil
 	}
 	out := *inner
 	out.Value = remap(inner.Value)
@@ -72,68 +74,433 @@ func boundCall(common *ssa.CallCommon) *ssa.CallCommon {
 	for i, a := range inner.Args {
 		out.Args[i] = remap(a)
 	}
-	if !ok {
-		return nil
-	}
 	return &out
 }
 
-// receiverFamily is the function a method value is made in and the literals nested in it,
-// whose stores can change what a load in the receiver reads.
-type receiverFamily struct {
-	fn     *ssa.Function
-	stored []types.Type
-	listed bool
+// receiverChain is the loads and the instructions a receiver is built from.
+type receiverChain struct {
+	loads []*ssa.UnOp
+	nodes map[ssa.Instruction]bool
 }
 
-// writes reports whether a store in the family writes an address of type t.
-func (f *receiverFamily) writes(t types.Type) bool {
-	if !f.listed {
-		f.listed = true
-		var collect func(*ssa.Function)
-		collect = func(fn *ssa.Function) {
-			for _, b := range fn.Blocks {
-				for _, in := range b.Instrs {
-					if st, ok := in.(*ssa.Store); ok {
-						f.stored = append(f.stored, st.Addr.Type())
-					}
-				}
+// chainOf walks a receiver over the node kinds the analyzer resolves; ok is false for any other.
+func chainOf(v ssa.Value) (receiverChain, bool) {
+	c := receiverChain{nodes: make(map[ssa.Instruction]bool)}
+	var walk, index func(ssa.Value) bool
+	walk = func(v ssa.Value) bool {
+		switch x := v.(type) {
+		case *ssa.Parameter, *ssa.FreeVar, *ssa.Alloc, *ssa.Global:
+			return true
+		case *ssa.FieldAddr:
+			c.nodes[x] = true
+			return walk(x.X)
+		case *ssa.Field:
+			c.nodes[x] = true
+			return walk(x.X)
+		case *ssa.IndexAddr:
+			c.nodes[x] = true
+			return walk(x.X) && index(x.Index)
+		case *ssa.Index:
+			c.nodes[x] = true
+			return walk(x.X) && index(x.Index)
+		case *ssa.ChangeType:
+			c.nodes[x] = true
+			return walk(x.X)
+		case *ssa.MakeInterface:
+			c.nodes[x] = true
+			return walk(x.X)
+		case *ssa.UnOp:
+			if x.Op != token.MUL {
+				return false
 			}
-			for _, lit := range fn.AnonFuncs {
-				collect(lit)
-			}
+			c.nodes[x] = true
+			c.loads = append(c.loads, x)
+			return walk(x.X)
 		}
-		collect(f.fn)
+		return false
 	}
-	return slices.ContainsFunc(f.stored, func(s types.Type) bool { return types.Identical(s, t) })
+	// An index is one SSA value; only a load in it reads memory at the call.
+	index = func(v ssa.Value) bool {
+		switch x := v.(type) {
+		case *ssa.UnOp:
+			if x.Op == token.MUL {
+				return walk(x)
+			}
+		case *ssa.Convert:
+			c.nodes[x] = true
+			return index(x.X)
+		case *ssa.ChangeType:
+			c.nodes[x] = true
+			return index(x.X)
+		}
+		return true
+	}
+	ok := walk(v)
+	return c, ok
 }
 
-// stable reports whether the receiver v names one lock from where the method value is made
-// to where it is called: it is built only from parameters, free variables and address roots,
-// and no store in the family can change a load in it.
-func (f *receiverFamily) stable(v ssa.Value) bool {
-	switch x := v.(type) {
-	case *ssa.Parameter, *ssa.FreeVar, *ssa.Alloc, *ssa.Global:
+// equalRecv reports whether two receivers are the same value, or are built node for node of the
+// same operations and roots, with the same SSA value or constant at each index.
+func equalRecv(a, b ssa.Value) bool {
+	if a == b {
 		return true
+	}
+	switch x := a.(type) {
 	case *ssa.FieldAddr:
-		return f.stable(x.X)
+		y, ok := b.(*ssa.FieldAddr)
+		return ok && x.Field == y.Field && equalRecv(x.X, y.X)
 	case *ssa.Field:
-		return f.stable(x.X)
+		y, ok := b.(*ssa.Field)
+		return ok && x.Field == y.Field && equalRecv(x.X, y.X)
 	case *ssa.IndexAddr:
-		return f.stable(x.X) && f.stableIndex(x.Index)
+		y, ok := b.(*ssa.IndexAddr)
+		return ok && equalRecv(x.X, y.X) && equalIndex(x.Index, y.Index)
 	case *ssa.Index:
-		return f.stable(x.X) && f.stableIndex(x.Index)
+		y, ok := b.(*ssa.Index)
+		return ok && equalRecv(x.X, y.X) && equalIndex(x.Index, y.Index)
 	case *ssa.ChangeType:
-		return f.stable(x.X)
+		y, ok := b.(*ssa.ChangeType)
+		return ok && types.Identical(x.Type(), y.Type()) && equalRecv(x.X, y.X)
 	case *ssa.MakeInterface:
-		return f.stable(x.X)
+		y, ok := b.(*ssa.MakeInterface)
+		return ok && types.Identical(x.Type(), y.Type()) && equalRecv(x.X, y.X)
 	case *ssa.UnOp:
-		return x.Op == token.MUL && !f.writes(x.X.Type()) && f.stable(x.X)
+		y, ok := b.(*ssa.UnOp)
+		return ok && x.Op == token.MUL && y.Op == token.MUL && equalRecv(x.X, y.X)
 	}
 	return false
 }
 
-func (f *receiverFamily) stableIndex(v ssa.Value) bool {
-	_, isConst := v.(*ssa.Const)
-	return isConst || f.stable(v)
+func equalIndex(a, b ssa.Value) bool {
+	ca, ok := a.(*ssa.Const)
+	cb, ok2 := b.(*ssa.Const)
+	if !ok || !ok2 {
+		return a == b
+	}
+	return types.Identical(ca.Type(), cb.Type()) && (ca.Value == nil && cb.Value == nil ||
+		ca.Value != nil && cb.Value != nil && constant.Compare(ca.Value, token.EQL, cb.Value))
+}
+
+// receiverHolds reports whether the receiver of mc names, at the call, the lock it named at creation.
+// Go fixes it at creation, so a release is right when its receiver is read next to the acquire
+// that took the lock and nothing between creation and call touches that lock.
+func (pc *passContext) receiverHolds(call ssa.CallInstruction, mc *ssa.MakeClosure, direct *ssa.CallCommon) bool {
+	recv := mc.Bindings[0]
+	chain, ok := chainOf(recv)
+	if !ok {
+		return false
+	}
+	if len(chain.loads) == 0 {
+		return true
+	}
+	fn := mc.Parent()
+	if familyWrites(fn, chain.loads) {
+		return false
+	}
+	_, deferred := call.(*ssa.Defer)
+	if _, op, _, isLock := lockCallSite(pc.pass, direct); !isLock || op != opRelease {
+		return !deferred && pureBetween(mc, call)
+	}
+	if !pc.acquiredBefore(mc, recv, chain) {
+		return false
+	}
+	var starts []flowPos
+	if deferred {
+		starts = exits(fn)
+	} else {
+		starts = []flowPos{before(call)}
+	}
+	var avoid ssa.Instruction
+	if !deferred {
+		avoid = mc
+	}
+	onPath := flow([]flowPos{after(mc)}, true, avoid)
+	for in := range flow(starts, false, avoid) {
+		if !onPath[in] || in == call {
+			continue
+		}
+		if st, ok := in.(*ssa.Store); ok && slices.ContainsFunc(chain.loads, func(l *ssa.UnOp) bool { return sameCell(st.Addr, l.X) }) {
+			return false
+		}
+		if pc.touchesLock(in, recv) {
+			return false
+		}
+	}
+	return true
+}
+
+// acquiredBefore reports whether an acquire of recv comes before mc with only pure instructions
+// between the earliest instruction of either receiver and mc.
+func (pc *passContext) acquiredBefore(mc *ssa.MakeClosure, recv ssa.Value, chain receiverChain) bool {
+	need := maps.Clone(chain.nodes)
+	seen := make(map[ssa.Instruction]bool)
+	acquired, bad := false, false
+	walkBack(mc, func(in ssa.Instruction) bool {
+		delete(need, in)
+		seen[in] = true
+		if !acquired {
+			if r, ok := pc.acquireRecv(in); ok && equalRecv(r, recv) {
+				acquired = true
+				if ac, ok := chainOf(r); ok {
+					for n := range ac.nodes {
+						if !seen[n] {
+							need[n] = true
+						}
+					}
+				}
+				return len(need) == 0
+			}
+		}
+		if !pure(in) {
+			bad = true
+			return true
+		}
+		return acquired && len(need) == 0
+	})
+	return acquired && !bad && len(need) == 0
+}
+
+// acquireRecv returns the lock a call acquires or tries to acquire, directly or through a method value.
+func (pc *passContext) acquireRecv(in ssa.Instruction) (ssa.Value, bool) {
+	call, ok := in.(*ssa.Call)
+	if !ok {
+		return nil, false
+	}
+	common := call.Common()
+	if c := pc.boundCall(call); c != nil {
+		common = c
+	}
+	if _, op, recv, ok := lockCallSite(pc.pass, common); ok && op == opAcquire {
+		return recv, true
+	}
+	return tryLockRecv(pc, common)
+}
+
+// touchesLock reports whether in operates on the lock recv, or calls a function that takes or drops a lock.
+func (pc *passContext) touchesLock(in ssa.Instruction, recv ssa.Value) bool {
+	call, ok := in.(ssa.CallInstruction)
+	if !ok {
+		return false
+	}
+	common := call.Common()
+	if mc, ok := common.Value.(*ssa.MakeClosure); ok {
+		if bf := mc.Fn.(*ssa.Function); isBoundMethod(bf) {
+			if obj := funcObject(bf); obj != nil && pc.carriesLockFacts(obj) {
+				return true
+			}
+			if c := bindCall(common, mc); c != nil {
+				if _, _, r, ok := lockCallSite(pc.pass, c); ok && equalRecv(r, recv) {
+					return true
+				}
+			}
+		}
+		return false
+	}
+	if _, _, r, ok := lockCallSite(pc.pass, common); ok && equalRecv(r, recv) {
+		return true
+	}
+	if fn := common.Method; fn != nil {
+		return pc.carriesLockFacts(fn)
+	}
+	if callee := common.StaticCallee(); callee != nil {
+		if obj, ok := callee.Object().(*types.Func); ok {
+			return pc.carriesLockFacts(obj)
+		}
+	}
+	return false
+}
+
+// carriesLockFacts reports whether fn is annotated to take or drop a lock.
+func (pc *passContext) carriesLockFacts(fn *types.Func) bool {
+	var lff lockFunctionFacts
+	pc.importLockFunctionFacts(fn, &lff)
+	return onlyIn(lff.HeldOnExit, lff.HeldOnEntry) || onlyIn(lff.HeldOnEntry, lff.HeldOnExit)
+}
+
+// pure reports whether in neither writes memory nor runs code that may.
+func pure(in ssa.Instruction) bool {
+	switch x := in.(type) {
+	case *ssa.Store, *ssa.MapUpdate, *ssa.Call, *ssa.Go, *ssa.Defer, *ssa.Send, *ssa.Select, *ssa.Panic, *ssa.RunDefers:
+		return false
+	case *ssa.UnOp:
+		return x.Op != token.ARROW
+	}
+	return true
+}
+
+// pureBetween reports whether every instruction between mc and call is pure, on the one path
+// from one to the other.
+func pureBetween(mc *ssa.MakeClosure, call ssa.CallInstruction) bool {
+	found := false
+	walkBack(call, func(in ssa.Instruction) bool {
+		found = in == mc
+		return found || !pure(in)
+	})
+	return found
+}
+
+// walkBack visits the instructions before from, going into a predecessor block only when the
+// block has one, until visit returns true.
+func walkBack(from ssa.Instruction, visit func(ssa.Instruction) bool) {
+	b := from.Block()
+	i := slices.Index(b.Instrs, from)
+	seen := map[*ssa.BasicBlock]bool{b: true}
+	for {
+		for i--; i >= 0; i-- {
+			if visit(b.Instrs[i]) {
+				return
+			}
+		}
+		if len(b.Preds) != 1 || seen[b.Preds[0]] {
+			return
+		}
+		b = b.Preds[0]
+		seen[b] = true
+		i = len(b.Instrs)
+	}
+}
+
+type flowPos struct {
+	b *ssa.BasicBlock
+	i int
+}
+
+func after(in ssa.Instruction) flowPos {
+	return flowPos{in.Block(), slices.Index(in.Block().Instrs, in) + 1}
+}
+func before(in ssa.Instruction) flowPos {
+	return flowPos{in.Block(), slices.Index(in.Block().Instrs, in) - 1}
+}
+
+// exits returns the places a function leaves, each counted from the exit itself.
+func exits(fn *ssa.Function) []flowPos {
+	var out []flowPos
+	for _, b := range fn.Blocks {
+		if len(b.Instrs) == 0 {
+			continue
+		}
+		switch b.Instrs[len(b.Instrs)-1].(type) {
+		case *ssa.Return, *ssa.Panic:
+			out = append(out, flowPos{b, len(b.Instrs) - 1})
+		}
+	}
+	return out
+}
+
+// flow returns the instructions reached from the positions, forward or backward, without
+// passing avoid.
+func flow(starts []flowPos, forward bool, avoid ssa.Instruction) map[ssa.Instruction]bool {
+	seen := make(map[ssa.Instruction]bool)
+	whole := make(map[*ssa.BasicBlock]bool)
+	step := 1
+	if !forward {
+		step = -1
+	}
+	work := slices.Clone(starts)
+	for len(work) > 0 {
+		p := work[len(work)-1]
+		work = work[:len(work)-1]
+		if p.i == 0 && forward || p.i == len(p.b.Instrs)-1 && !forward {
+			if whole[p.b] {
+				continue
+			}
+			whole[p.b] = true
+		}
+		blocked := false
+		for i := p.i; i >= 0 && i < len(p.b.Instrs); i += step {
+			if p.b.Instrs[i] == avoid {
+				blocked = true
+				break
+			}
+			seen[p.b.Instrs[i]] = true
+		}
+		if blocked {
+			continue
+		}
+		next := p.b.Succs
+		if !forward {
+			next = p.b.Preds
+		}
+		for _, n := range next {
+			if forward {
+				work = append(work, flowPos{n, 0})
+			} else {
+				work = append(work, flowPos{n, len(n.Instrs) - 1})
+			}
+		}
+	}
+	return seen
+}
+
+// closureOf returns the MakeClosure in g that creates the literal c.
+func closureOf(g, c *ssa.Function) *ssa.MakeClosure {
+	for _, b := range g.Blocks {
+		for _, in := range b.Instrs {
+			if mc, ok := in.(*ssa.MakeClosure); ok && mc.Fn == c {
+				return mc
+			}
+		}
+	}
+	return nil
+}
+
+// cellRoot follows a free variable to the variable it captures.
+func cellRoot(v ssa.Value) ssa.Value {
+	for {
+		fv, ok := v.(*ssa.FreeVar)
+		if !ok {
+			return v
+		}
+		g := fv.Parent()
+		var mc *ssa.MakeClosure
+		if g.Parent() != nil {
+			mc = closureOf(g.Parent(), g)
+		}
+		if mc == nil {
+			return v
+		}
+		v = mc.Bindings[slices.Index(g.FreeVars, fv)]
+	}
+}
+
+// sameCell reports whether two addresses are one variable or one global.
+func sameCell(a, b ssa.Value) bool {
+	if a == b {
+		return true
+	}
+	ra, rb := cellRoot(a), cellRoot(b)
+	switch ra.(type) {
+	case *ssa.Alloc, *ssa.Global:
+		return ra == rb
+	}
+	return false
+}
+
+// familyWrites reports whether another function of fn's family, the outermost function and every
+// literal in it at any depth, stores to a variable one of the loads reads. A store in an
+// enclosing function counts only when it can run after the literal is made.
+func familyWrites(fn *ssa.Function, loads []*ssa.UnOp) bool {
+	later := make(map[*ssa.Function]map[ssa.Instruction]bool)
+	top := fn
+	for top.Parent() != nil {
+		if mc := closureOf(top.Parent(), top); mc != nil {
+			later[top.Parent()] = flow([]flowPos{after(mc)}, true, nil)
+		}
+		top = top.Parent()
+	}
+	var scan func(*ssa.Function) bool
+	scan = func(g *ssa.Function) bool {
+		if g != fn {
+			for _, b := range g.Blocks {
+				for _, in := range b.Instrs {
+					if st, ok := in.(*ssa.Store); ok && (later[g] == nil || later[g][in]) &&
+						slices.ContainsFunc(loads, func(l *ssa.UnOp) bool { return sameCell(st.Addr, l.X) }) {
+						return true
+					}
+				}
+			}
+		}
+		return slices.ContainsFunc(g.AnonFuncs, scan)
+	}
+	return scan(top)
 }

@@ -19,6 +19,7 @@ package test
 import (
 	"context"
 	"sync"
+	"unsafe"
 )
 
 type fvT struct {
@@ -269,4 +270,207 @@ func fvFreshValue(t *fvTaker) {
 func fvFreshDirect(t *fvTaker) {
 	t.take(&fvObj{})
 	t.take(fvPublished) // +checklocksfail=requires an unpublished object
+}
+
+func (w *fvW) reset(b *fvT) { w.p = b }
+
+// +checklocksrelease:w.p.mu
+func (w *fvW) unlockP() { w.p.mu.Unlock() }
+
+// +checklocksacquire:w.p.mu
+func (w *fvW) lockP() { w.p.mu.Lock() }
+
+var fvGP *fvT
+
+func fvSetGP(b *fvT) { fvGP = b }
+
+type fvPT *fvT
+
+type fvE struct{ sync.Mutex }
+type fvO struct{ *fvE }
+
+// A release value made before the lock is not paired: the receiver may change before the call.
+func fvCreatedFirstWhole(w, o *fvW) {
+	u := w.p.mu.Unlock
+	*w = *o
+	w.p.mu.Lock()
+	u()
+} // +checklocksfail=return with unexpected locks held
+
+func fvCreatedFirstCallee(w *fvW, b *fvT) {
+	u := w.p.mu.Unlock
+	w.reset(b)
+	w.p.mu.Lock()
+	u()
+} // +checklocksfail=return with unexpected locks held
+
+func fvCreatedFirstConverted(w *fvW, b *fvT) {
+	u := w.p.mu.Unlock
+	*(*fvPT)(&w.p) = fvPT(b)
+	w.p.mu.Lock()
+	u()
+} // +checklocksfail=return with unexpected locks held
+
+func fvCreatedFirstUnsafe(w *fvW, b *fvT) {
+	u := w.p.mu.Unlock
+	*(**fvT)(unsafe.Pointer(&w.p)) = b
+	w.p.mu.Lock()
+	u()
+} // +checklocksfail=return with unexpected locks held
+
+func fvCreatedFirstSibling(a, b *fvT) {
+	t := a
+	set := func() { t = b }
+	run := func() {
+		u := t.mu.Unlock
+		set()
+		t.mu.Lock()
+		u()
+	} // +checklocksfail=return with unexpected locks held
+	run()
+}
+
+func fvCreatedFirstEmbedded(o, n *fvO) {
+	u := o.Unlock
+	*o = *n
+	o.Lock()
+	u()
+} // +checklocksfail=return with unexpected locks held
+
+func fvCreatedFirstGlobal(b *fvT) {
+	u := fvGP.mu.Unlock
+	fvSetGP(b)
+	fvGP.mu.Lock()
+	u()
+} // +checklocksfail=return with unexpected locks held
+
+func fvCreatedFirstCopy(xs []*fvT, b *fvT) {
+	u := xs[0].mu.Unlock
+	copy(xs, []*fvT{b})
+	xs[0].mu.Lock()
+	u()
+} // +checklocksfail=return with unexpected locks held
+
+func fvCreatedFirstParam(pp **fvT, a, b *fvT) {
+	*pp = a
+	(*pp).mu.Lock()
+	u := (*pp).mu.Unlock
+	*pp = b
+	b.mu.Lock()
+	u()
+	a.mu.Unlock()
+} // +checklocksfail=return with unexpected locks held
+
+// A load made before an unrelated call is not the acquire's receiver.
+func fvLoadBeforeCall(w *fvW, b *fvT) {
+	x := w.p
+	w.reset(b)
+	w.p.mu.Lock()
+	u := x.mu.Unlock
+	u()
+} // +checklocksfail=return with unexpected locks held
+
+// A lock operation on the receiver between creation and call is not paired.
+func fvRelockBetween(w *fvW, b *fvT) {
+	w.p.mu.Lock()
+	u := w.p.mu.Unlock
+	w.p.mu.Unlock() // +lockgapfail=taken again
+	w.reset(b)
+	w.p.mu.Lock()
+	u()
+} // +checklocksfail=return with unexpected locks held
+
+func fvRelockByCallee(w *fvW, b *fvT) {
+	w.p.mu.Lock()
+	u := w.p.mu.Unlock
+	w.unlockP()
+	w.reset(b)
+	w.lockP()
+	u()
+} // +checklocksfail=return with unexpected locks held
+
+func fvAcquireValueStored(w *fvW, b *fvT) {
+	l := w.p.mu.Lock
+	w.p = b
+	l()
+	w.p.mu.Unlock() // +checklocksfail=already unlocked
+}
+
+func fvReleaseAfterCall(w *fvW) {
+	w.p.mu.Lock()
+	fvSink(nil)
+	u := w.p.mu.Unlock
+	u()
+} // +checklocksfail=return with unexpected locks held
+
+// A release value made next to its acquire is balanced however the field changes after.
+func fvPairedCallee(w *fvW, b *fvT) {
+	w.p.mu.Lock()
+	u := w.p.mu.Unlock
+	w.reset(b)
+	u()
+}
+
+func fvPairedStore(w *fvW, b *fvT) {
+	w.p.mu.Lock()
+	u := w.p.mu.Unlock
+	w.p = b
+	u()
+}
+
+func fvPairedDefer(w *fvW, b *fvT) {
+	w.p.mu.Lock()
+	u := w.p.mu.Unlock
+	defer u()
+	w.reset(b)
+}
+
+func fvPairedTry(w *fvW) {
+	if w.p.mu.TryLock() {
+		u := w.p.mu.Unlock
+		w.p.x = 1
+		u()
+	}
+}
+
+func fvPairedLoop(w *fvW, n int) {
+	for i := 0; i < n; i++ {
+		w.p.mu.Lock()
+		u := w.p.mu.Unlock
+		w.p.x = i
+		u()
+	}
+}
+
+func fvPairedSibling(a, b *fvT) {
+	t := a
+	set := func() { t = b }
+	run := func() {
+		t.mu.Lock()
+		u := t.mu.Unlock
+		set()
+		u()
+	} // +checklocksfail=return with unexpected locks held
+	run()
+}
+
+// A store in the enclosing function counts only when it can run after the literal is made.
+func fvPairedCaptured(w *fvW) {
+	func() {
+		w.p.mu.Lock()
+		u := w.p.mu.Unlock
+		w.p.x = 1
+		u()
+	}()
+}
+
+func fvPairedCapturedLater(a, b *fvT) {
+	t := a
+	run := func() {
+		t.mu.Lock()
+		u := t.mu.Unlock
+		u()
+	} // +checklocksfail=return with unexpected locks held
+	t = b
+	run()
 }

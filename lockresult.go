@@ -97,7 +97,7 @@ func (pc *passContext) testedAcquire(block *ssa.BasicBlock) (resultTest, bool) {
 		rt.success = block.Succs[0]
 	}
 	direct := &call.Call
-	if c := boundCall(direct); c != nil {
+	if c := pc.boundCall(call); c != nil {
 		direct = c
 	}
 	if !compared {

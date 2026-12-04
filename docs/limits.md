@@ -55,7 +55,7 @@ calls, or at the enclosing function's return for a deferred call written in the
 body of a range-over-func loop. The locks held when a function leaves through a
 recovered panic are not checked. At a panic, a deferred function literal is
 checked as if `recover` returned nil, a deferred call through a method value
-whose receiver is not stable is checked without its receiver, and a captured flag
+that is not paired is checked without its receiver, and a captured flag
 that guards a deferred unlock is not followed, so each can give a false report
 there. A deferred call that
 runs at both a return and a panic is reported once for each set of locks held.
@@ -131,6 +131,20 @@ is also reported as a mismatched unlock.
 *   `lockorder` counts a `TryLock` as taking its lock back on both branches, so an
     acquire on the failure branch of a `TryLock` re-take can give a false order or
     nesting report.
+
+## Method values
+
+*   A path through a field names one lock for the whole function, so reassigning that
+    field while the lock is held, in this function or in a callee, is not seen. Plain
+    code has the same limit.
+*   Pairing a release method value with its acquire assumes no data race and that a lock
+    operation writes no field.
+*   A method value whose receiver reads memory, made away from its lock, keeps the
+    wrapper's report, which is a false report.
+*   A lock effect through an interface or func-value call between a method value's
+    creation and its call is not checked.
+*   `go u()` through a method value is judged as the wrapper call.
+*   The derived-exclusion scan does not see a lock taken through a method value.
 
 ## Limits described with their analyzers
 

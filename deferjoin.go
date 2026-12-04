@@ -153,10 +153,10 @@ func (pc *passContext) through(block *ssa.BasicBlock, s deferStack) deferStack {
 }
 
 // runsLiteral says d calls a function literal; replay applies the fold stored for it, not a walk of its body.
-func runsLiteral(d *ssa.Defer) bool {
+func (pc *passContext) runsLiteral(d *ssa.Defer) bool {
 	switch v := d.Common().Value.(type) {
 	case *ssa.MakeClosure:
-		return boundCall(d.Common()) == nil
+		return pc.boundCall(d) == nil
 	case *ssa.Function:
 		return v.Object() == nil
 	}
