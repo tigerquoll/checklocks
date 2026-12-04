@@ -1317,3 +1317,20 @@ func seamSendHoldsTwo(a *App, q *seamQ, c chan int) {
 	seamUnlockQ(q)
 	a.mu.Unlock()
 }
+
+// --- a lock is held only where TryLock succeeded ---------------------------------------
+
+func tryLockSendHeld(a *App, c chan int) {
+	if a.mu.TryLock() {
+		c <- 1 // +lockblockingfail=a channel send while holding App
+		a.mu.Unlock()
+	}
+}
+
+func tryLockSendFailed(a *App, c chan int) {
+	if !a.mu.TryLock() {
+		c <- 1
+		return
+	}
+	a.mu.Unlock()
+}

@@ -24,7 +24,6 @@ Those files are:
   importfacts.go
   lockblocking_gvisor.go
   lockgap_gvisor.go
-  lockop_gvisor.go
   lockorder_gvisor.go
   lockorder_hierarchy_gvisor.go
   lockpath_gvisor.go

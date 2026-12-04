@@ -829,3 +829,28 @@ func (s *seamTwoGuards) seamOwnSameClass() {
 	s.b.Lock() // +lockorderfail=acquiring SeamGuard (via (*SeamGuard).Lock) while holding SeamGuard
 	s.b.Unlock()
 }
+
+// A lock taken by TryLock is held for the order, and taking it back ends a release.
+
+func lrTryHeld(a *App, p *Partition) {
+	if a.mu.TryLock() {
+		p.Lock() // +lockorderfail=acquiring Partition
+		p.Unlock()
+		a.mu.Unlock()
+	}
+}
+
+// +checklocks:a.mu
+func (a *App) lrRetake(p *Partition) {
+	a.mu.Unlock() // +lockgapfail=does not take it back
+	for !a.mu.TryLock() {
+	}
+	p.Lock() // +lockorderfail=acquiring Partition
+	p.Unlock()
+}
+
+func lrCallRetake(a *App, p *Partition) {
+	a.Lock()
+	a.lrRetake(p) // +lockorderfail=acquiring Partition
+	a.Unlock()
+}

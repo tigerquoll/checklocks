@@ -805,7 +805,7 @@ func (pc *passContext) lockKind(pos token.Pos, obj types.Object) lockKind {
 		return &lockKindMutex{}
 	}
 	// Check that it is indeed a mutex.
-	if t := obj.Type(); isStandardLockType(t) {
+	if t := obj.Type(); isLockType(t) {
 		if named, _ := namedOf(t); strings.HasSuffix(named.Obj().Name(), "RWMutex") {
 			return &lockKindRWMutex{}
 		}

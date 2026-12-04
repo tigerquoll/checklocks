@@ -312,7 +312,7 @@ func rrCallRecovers(t *rrT) {
 
 func (t *rrT) triesFirst() {
 	if t.mu.TryRLock() {
-		t.mu.RUnlock() // +checklocksfail=already unlocked
+		t.mu.RUnlock()
 	}
 	t.mu.RLock()
 	defer t.mu.RUnlock()

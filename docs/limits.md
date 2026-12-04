@@ -113,6 +113,17 @@ the result is not tied to the lock: `unlock := t.mu.Lock(); unlock()` and
 `defer t.mu.Lock()()` leave it held at return, and `defer t.mu.Lock().Unlock()`
 is also reported as a mismatched unlock.
 
+## TryLock and error-returning acquires
+
+*   A failed error-returning acquire of a lock the function already holds drops the
+    earlier hold, so a later `Unlock` is reported as already unlocked.
+*   A wrapper that tests a `TryLock` or error-returning acquire result and returns it is
+    reported at its own return; its callers see a plain call.
+*   A type recognised only by a name ending in `Mutex`, whose release method returns an
+    `error`, is a lease and not a lock: its guards are not checked, and a `+checklocks:`
+    annotation naming a field of that type is reported as not a Mutex unless the type is
+    declared with `+checklockslocktype`.
+
 ## Limits described with their analyzers
 
 *   Objects under construction: [Limits](construction.md#limits).

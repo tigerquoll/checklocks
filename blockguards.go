@@ -119,7 +119,7 @@ func (pc *passContext) isLockField(fieldObj *types.Var) bool {
 func holdsStandardLock(t types.Type) bool {
 	switch t := types.Unalias(t).(type) {
 	case *types.Named:
-		return isStandardLockType(t)
+		return isLockType(t)
 	case *types.Pointer:
 		return holdsStandardLock(t.Elem())
 	case *types.Array:

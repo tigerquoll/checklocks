@@ -329,3 +329,69 @@ func downgradeUndeclared(w *W)      { w.DowngradeLock() }
 		}
 	}
 }
+
+func TestIsLockType(t *testing.T) {
+	const src = `package p
+
+import (
+	"context"
+	"sync"
+)
+
+type fooMutex struct{}
+type gMutex[T any] struct{ v T }
+type declared struct{}
+
+type shMutex struct{}
+
+func (*shMutex) Lock()        {}
+func (*shMutex) Unlock() bool { return true }
+
+type xMutex struct{}
+
+func (*xMutex) Lock(context.Context) error   { return nil }
+func (*xMutex) Unlock(context.Context) error { return nil }
+
+type yMutex interface {
+	Lock(context.Context) error
+	Unlock(context.Context) error
+}
+
+type CtxMutex struct{}
+
+func (*CtxMutex) Lock(context.Context) error { return nil }
+func (*CtxMutex) Unlock()                    {}
+
+var (
+	vSync    sync.Mutex
+	vRW      *sync.RWMutex
+	vLocker  sync.Locker
+	vFoo     *fooMutex
+	vG       gMutex[*sync.Mutex]
+	vSh      shMutex
+	vDecl    declared
+	vX       *xMutex
+	vY       yMutex
+	vCtx     *CtxMutex
+	vUnnamed struct{}
+)
+`
+	fset := token.NewFileSet()
+	f, err := parser.ParseFile(fset, "p.go", src, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pkg, err := (&types.Config{Importer: importer.Default()}).Check("p", fset, []*ast.File{f}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]bool{
+		"vSync": true, "vRW": true, "vLocker": true, "vFoo": true, "vG": true, "vSh": true,
+		"vDecl": false, "vX": false, "vY": false, "vCtx": true, "vUnnamed": false,
+	}
+	for name, w := range want {
+		if got := isLockType(pkg.Scope().Lookup(name).Type()); got != w {
+			t.Errorf("isLockType(%s) = %v, want %v", name, got, w)
+		}
+	}
+}

@@ -3204,7 +3204,7 @@ func fcolEmbedded() {
 func fcolTryLock() {
 	t := &gT{}
 	if t.mu.TryLock() {
-		t.mu.Unlock() // +checklocksfail=already unlocked
+		t.mu.Unlock()
 	}
 	t.v = 1
 }

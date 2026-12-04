@@ -61,7 +61,7 @@ func declaredLockMethod(pass *analysis.Pass, fn *types.Func) bool {
 // isStandardLock reports whether the function is a lock method of a standard lock type or
 // of a declared lock primitive.
 func isStandardLock(pass *analysis.Pass, fn *types.Func) bool {
-	if sig, ok := fn.Type().(*types.Signature); ok && sig.Recv() != nil && isStandardLockType(sig.Recv().Type()) {
+	if sig, ok := fn.Type().(*types.Signature); ok && sig.Recv() != nil && isLockType(sig.Recv().Type()) {
 		return true
 	}
 	return declaredLockMethod(pass, fn)

@@ -107,7 +107,7 @@ func lockPrimitiveIn(pass *analysis.Pass, typ types.Type) (*lockPrimitiveFacts, 
 // isLockTypeIn reports whether a type is a lock: either a standard lock type, or by
 // declaration.
 func isLockTypeIn(pass *analysis.Pass, typ types.Type) bool {
-	if isStandardLockType(typ) {
+	if isLockType(typ) {
 		return true
 	}
 	_, ok := lockPrimitiveIn(pass, typ)

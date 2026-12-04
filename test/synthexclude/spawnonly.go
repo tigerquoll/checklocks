@@ -1316,8 +1316,7 @@ func rgL1(t *rgT) {
 // Limit: a TryLock first keeps the report.
 func (t *rgT) tryFirst() {
 	if t.mu.TryLock() {
-		// Limit: the TryLock branch is not modelled.
-		t.mu.Unlock() // +checklocksfail=already unlocked
+		t.mu.Unlock()
 		return
 	}
 	t.mu.Lock()
