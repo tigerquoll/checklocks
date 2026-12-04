@@ -189,12 +189,12 @@ func v4(p *int64) {
 	atomic.AddInt64(p, getCV().v)
 }
 
-func v5(b bool) {
+func v5(b, c bool) {
 	if b {
 		cmu.Lock()
 	}
 	atomic.AddInt64(mm[0].p, mm[0].d) // +checklocksfail
-	if b {
+	if c {
 		cmu.Unlock()
 	}
 }

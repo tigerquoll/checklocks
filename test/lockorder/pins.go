@@ -100,20 +100,20 @@ func zzRangeFuncDefer(a *App, p *Partition) {
 //
 // +checklocks:a.mu
 // +checklocksignore
-func (a *App) zzDeferUnionReleased(b *App, wg *sync.WaitGroup, c bool) {
+func (a *App) zzDeferUnionReleased(b *App, wg *sync.WaitGroup, c, d bool) {
 	if !c {
 		defer wg.Wait() // +lockblockingfail=calling (*WaitGroup).Wait
 	}
 	defer a.mu.Unlock()
-	if c {
+	if d {
 		b.mu.Lock() // +lockorderfail=acquiring App (via (*RWMutex).Lock) while holding App
 		return
 	}
 }
 
-func zzCallsDeferUnionReleased(a, b *App, wg *sync.WaitGroup, c bool) {
+func zzCallsDeferUnionReleased(a, b *App, wg *sync.WaitGroup, c, d bool) {
 	a.mu.Lock()
-	a.zzDeferUnionReleased(b, wg, c) // +lockorderfail=acquiring App (via (*App).zzDeferUnionReleased) while holding App +lockblockingfail=calling (*App).zzDeferUnionReleased
+	a.zzDeferUnionReleased(b, wg, c, d) // +lockorderfail=acquiring App (via (*App).zzDeferUnionReleased) while holding App +lockblockingfail=calling (*App).zzDeferUnionReleased
 	a.mu.Unlock()
 }
 
@@ -311,5 +311,20 @@ func zzGiveUpFunctionGoLiteral(f *litSeven, a *App, p *Partition, c func() bool)
 		if c() {
 			f.g.Lock()
 		}
+	}
+}
+
+// Pins a deferred call the pinned walks never ran at the second return: lockorder holds no row for it there.
+//
+// +checklocks:a.mu
+// +checklocksignore
+func (a *App) zzFlagDeferOffReturn(b *App, p *Partition, c bool) {
+	if !c {
+		defer takesThePartition(p)
+	}
+	defer a.mu.Unlock()
+	if c {
+		b.mu.Lock() // +lockorderfail=acquiring App (via (*RWMutex).Lock) while holding App
+		return
 	}
 }

@@ -205,6 +205,9 @@ func (pc *lockOrderContext) analyzeFunction(fn *ssa.Function, summary *summaryFa
 			exit.atReturn(run)
 			exitInst := curInst.fork()
 			for i := len(state.deferred) - 1; i >= 0; i-- {
+				if pc.neverRun(run, state.deferred[i]) {
+					continue
+				}
 				pc.visitCall(fn, state.deferred[i], exit, exitInst, summary, report && !ignored)
 			}
 		}
@@ -950,4 +953,18 @@ func (pc *lockOrderContext) grouped() bool {
 		return groupBlockingReports
 	}
 	return groupOrderReports
+}
+
+// neverRun reports whether the engine reached return run and ran the deferred call at some return, but not at this one.
+func (pc *lockOrderContext) neverRun(run *ssa.RunDefers, call ssa.CallInstruction) bool {
+	view := pc.engineView()
+	d, ok := call.(*ssa.Defer)
+	if view == nil || run == nil || !ok || !view.reached[run] {
+		return false
+	}
+	if _, ok := view.heldSet(d); !ok {
+		return false
+	}
+	_, ok = view.deferHeldSet(run, d)
+	return !ok
 }

@@ -53,6 +53,9 @@ type engineView struct {
 	// deferHeld is held for a deferred call as run by one return; the Defer's own record is the union over its returns.
 	deferHeld map[deferPair]map[pathKey]heldLock
 
+	// reached is the returns some walk reached.
+	reached map[*ssa.RunDefers]bool
+
 	// sites is what query reads, kept beside held.
 	sites map[ssa.Instruction]*siteView
 
@@ -424,19 +427,40 @@ func (pc *passContext) replaying(inst ssa.Instruction) (*engineView, bool) {
 	return pc.engine, fn.Parent() == nil && outer == fn
 }
 
+// recordGate says whether a site of wc is recorded, and whether its record is an approximation.
+func (pc *passContext) recordGate(inst ssa.Instruction, wc *walkContext) (approx, ok bool) {
+	fn := wc.fn
+	if pc.engine == nil || pc.emit != emitReplay || inst == nil || inst.Parent() != fn || len(pc.records) == 0 || wc.foreign {
+		return false, false
+	}
+	approx = fn.Parent() != nil && !pc.engine.recordable(fn)
+	if fn.Parent() != nil && !approx && pc.records[0].wc.fn.Parent() != nil {
+		return false, false
+	}
+	return approx, true
+}
+
+// recordReturn records that a walk reached the return run, so a deferred call that no walk ran there is known not to run.
+func (pc *passContext) recordReturn(run *ssa.RunDefers, wc *walkContext) {
+	if _, ok := pc.recordGate(run, wc); !ok {
+		return
+	}
+	if pc.engine.reached == nil {
+		pc.engine.reached = make(map[*ssa.RunDefers]bool)
+	}
+	pc.engine.reached[run] = true
+}
+
 // recordHeld records the locks held at inst, a call or channel operation of the function being replayed, of a
 // recordable literal inside it, or of a synthetic wrapper walked inline under any top. A site of a literal
 // that is not recordable is recorded under any top and answers unknown to query.
 func (pc *passContext) recordHeld(inst ssa.Instruction, run *ssa.RunDefers, wc *walkContext, ls *lockState) {
 	fn := wc.fn
-	if pc.engine == nil || pc.emit != emitReplay || inst == nil || inst.Parent() != fn || len(pc.records) == 0 || wc.foreign {
+	approx, ok := pc.recordGate(inst, wc)
+	if !ok {
 		return
 	}
 	top := pc.records[0].wc.fn
-	approx := fn.Parent() != nil && !pc.engine.recordable(fn)
-	if fn.Parent() != nil && !approx && top.Parent() != nil {
-		return
-	}
 	// A no-op defer entry of a literal with a walk whose defer stacks were not joined is whichever arrived first.
 	if d, ok := inst.(*ssa.Defer); ok && fn != top && !pc.deferRelevant(d) && pc.unjoined[fn] {
 		return

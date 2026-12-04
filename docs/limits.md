@@ -64,9 +64,14 @@ lock-order or blocking edge.
 
 ## Conditional locking
 
-A lock taken and released under the same condition is still held after the join
-as far as the analysis can tell, so a call after it to a method that excludes
-the lock is reported, for a caller holding it in either mode.
+A function is walked once per value of up to two bool flags that guard a lock
+operation: a parameter, its copy captured by a function literal, a literal's own
+parameter, or a local defined once. A reassigned flag, a flag held in a field,
+three or more flags, and a function that gives up are walked once, with both
+values merged, so a lock taken and released under one of them is still held at
+the join as far as the analysis can tell. The walks of one literal at one site
+with different captured bindings are united, so a literal that releases one of
+two locks by a flag is reported as returning in incompatible states.
 
 A lock the caller holds and another goroutine releases is still held as far as
 the analysis can tell, so a call to a method that excludes it is reported.

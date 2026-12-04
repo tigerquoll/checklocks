@@ -114,6 +114,9 @@ type passContext struct {
 	walks      int
 	overBudget bool
 
+	// pflag is the state of the per-value walks of bool lock flags; see paramflag.go.
+	pflag pflagState
+
 	// stats is what the tagged build keeps about the walk; see walkstats.go.
 	stats walkStats
 
@@ -286,6 +289,9 @@ type pendingReport struct {
 
 	// field is the origin of the unannotated field a grouped atomic report names, else nil.
 	field types.Object
+
+	// ret, when set, is a walk's return states for the owner of the per-value walks, not a report.
+	ret *returnNote
 }
 
 // withClause puts clause inside the closing parenthesis of msg.

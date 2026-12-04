@@ -262,6 +262,9 @@ func (pc *passContext) onceFlag(fn *ssa.Function, ls *lockState) (o *onceClosure
 }
 
 func (pc *passContext) pinnedSucc(wc *walkContext, block *ssa.BasicBlock, ls *lockState) *ssa.BasicBlock {
+	if succ := pc.flagSucc(block); succ != nil {
+		return succ
+	}
 	o := pc.onceOf(wc.fn)
 	if o == nil || block != wc.fn.Blocks[0] || ls.stored[o.fv] != ssa.Value(o.alloc) {
 		return nil

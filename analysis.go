@@ -1284,6 +1284,9 @@ type walkContext struct {
 
 	// foreign is set for a walk made while running a deferred call of another function; it records nothing.
 	foreign bool
+
+	// path names the chain of call sites that reached the walk inside a function walked per flag value.
+	path int
 }
 
 // checkInstruction checks the legality the single instruction based on the
@@ -1346,6 +1349,7 @@ func (pc *passContext) checkInstruction(inst ssa.Instruction, wc *walkContext, l
 	case *ssa.Defer:
 		ls.pushDefer(x, pc.deferRelevant(x))
 	case *ssa.RunDefers:
+		pc.recordReturn(x, wc)
 		pc.runDefers(x, wc, ls)
 	case *ssa.Panic:
 		// Only a builtin panic: go/ssa's own panics have no position, and a no-return
@@ -1717,7 +1721,7 @@ func (pc *passContext) checkFunction(site callSite, outer *walkContext, fn *ssa.
 	if outer != nil {
 		outerFresh = outer.fresh
 	}
-	wc = &walkContext{fn: fn, lff: lff, fresh: pc.computeFresh(fn, outerFresh), context: context, foreign: pc.foreign}
+	wc = &walkContext{fn: fn, lff: lff, fresh: pc.computeFresh(fn, outerFresh), context: context, foreign: pc.foreign, path: pc.pathOf(outer, site)}
 
 	// An inline body is entered with the caller's locks held; only what it takes
 	// itself is its own to release, and a lock merely assumed is no cover.
@@ -1739,25 +1743,23 @@ func (pc *passContext) checkFunction(site callSite, outer *walkContext, fn *ssa.
 		roots = append(roots, fn.Blocks[0])
 	}
 	recordsAt, pendingAt, decisionsAt, markedAt := len(pc.records), len(pc.pending), pc.decisionMark(), len(pc.marked)
+	pinned := false
+	if asgs := pc.flagRuns(fn, parent); asgs != nil && len(roots) == 1 {
+		pinned = pc.walkPinned(asgs, wc, roots[0], ls)
+	}
 	for _, root := range roots {
+		if pinned {
+			break
+		}
 		wc.returnStates = make(map[string]string)
 		pc.solve(wc, root, ls)
 		if wc.gaveUp || pc.overBudget {
 			break
 		}
-		// Two states that cannot both hold are one finding about the function,
-		// however many paths reach them. Sorting by text first keeps the order the messages had.
-		compatible := len(wc.returnStates) <= 1
-		pc.decide(decisionAt{fn: fn, label: "exit", index: root.Index, pos: fn.Pos(), context: context}, incompatibleReturn, compatible)
-		if !compatible {
-			states := slices.SortedFunc(maps.Keys(wc.returnStates), func(a, b string) int {
-				return cmp.Or(strings.Compare(wc.returnStates[a], wc.returnStates[b]), strings.Compare(a, b))
-			})
-			if _, ok := pc.forced[pc.positionKey(fn.Pos())]; !ok && !lff.Ignore {
-				pc.maybeFail(fn.Pos(), "incompatible return states (first: %s, second: %s)", wc.returnStates[states[0]], wc.returnStates[states[1]])
-			} else {
-				pc.suppressed()
-			}
+		if pc.pflag.owned {
+			pc.noteReturns(wc, root.Index)
+		} else {
+			pc.decideReturns(fn, lff.Ignore, context, root.Index, wc.returnStates)
 		}
 	}
 
@@ -1766,6 +1768,7 @@ func (pc *passContext) checkFunction(site callSite, outer *walkContext, fn *ssa.
 	}
 	if wc.gaveUp || pc.overBudget {
 		pc.recordGaveUp(fn)
+		pc.pflag.gaveUps++
 		pc.records, pc.pending = pc.records[:recordsAt], pc.pending[:pendingAt]
 		pc.withdrawDecisions(decisionsAt)
 		if outer != nil {
@@ -1851,6 +1854,24 @@ func (pc *passContext) checkInferred() {
 			if usage := float64(count) / float64(oo.total); usage >= threshold {
 				pc.maybeFail(obj.Pos(), "may require checklocks annotation for %s, used with lock held %2.0f%% of the time", other.Name(), usage*100)
 			}
+		}
+	}
+}
+
+// decideReturns reports a function whose walk returned in lock states that cannot both hold.
+func (pc *passContext) decideReturns(fn *ssa.Function, ignore bool, context string, index int, returnStates map[string]string) {
+	// Two states that cannot both hold are one finding about the function,
+	// however many paths reach them. Sorting by text first keeps the order the messages had.
+	compatible := len(returnStates) <= 1
+	pc.decide(decisionAt{fn: fn, label: "exit", index: index, pos: fn.Pos(), context: context}, incompatibleReturn, compatible)
+	if !compatible {
+		states := slices.SortedFunc(maps.Keys(returnStates), func(a, b string) int {
+			return cmp.Or(strings.Compare(returnStates[a], returnStates[b]), strings.Compare(a, b))
+		})
+		if _, ok := pc.forced[pc.positionKey(fn.Pos())]; !ok && !ignore {
+			pc.maybeFail(fn.Pos(), "incompatible return states (first: %s, second: %s)", returnStates[states[0]], returnStates[states[1]])
+		} else {
+			pc.suppressed()
 		}
 	}
 }

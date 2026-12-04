@@ -598,18 +598,17 @@ func rrCallPolls(t *rrChan) {
 	t.mu.RUnlock()
 }
 
-// The caller's lock state is merged at the join, so the report is a known limit.
-
-func rrCondRead(t *rrT, c bool) { // +checklocksfail=incompatible return states
+// A flag pair is walked once per value.
+func rrCondRead(t *rrT, c bool) {
 	if c {
 		t.mu.RLock()
 	}
 	rrWork()
 	if c {
-		t.mu.RUnlock() // +checklocksfail=already unlocked or locked differently
+		t.mu.RUnlock()
 	}
-	t.rlockFirst() // +checklocksfail=must not hold t.mu (
-} // +checklocksfail=return with unexpected locks held
+	t.rlockFirst()
+}
 
 type rrS struct {
 	mu sync.RWMutex
