@@ -118,14 +118,15 @@ is also reported as a mismatched unlock.
 *   A failed error-returning acquire of a lock the function already holds drops the
     earlier hold, so a later `Unlock` is reported as already unlocked. The earlier hold's
     leak at that failure return is not reported (the call still reports "already
-    locked"), and the "incompatible return states" row at the `if` goes too.
+    locked"), and the function's "incompatible return states" row goes too.
 *   A wrapper that tests a `TryLock` or error-returning acquire result and returns it is
     reported at its own return; its callers see a plain call.
-*   A type recognised only by a name ending in `Mutex`, with both an acquire method
-    (`Lock`, `RLock`) and a release method (`Unlock`, `RUnlock`) that return an `error`, is
-    a lease and not a lock: its guards are not checked, and a `+checklocks:` annotation
-    naming a field of that type is reported as not a Mutex unless the type is declared
-    with `+checklockslocktype`. A type whose release alone returns `error` stays a lock.
+*   A type recognised only by a name ending in `Mutex` is a lease and not a lock when every
+    one of its `Lock`, `Unlock`, `RLock`, `RUnlock`, `NestedLock` and `NestedUnlock` methods
+    returns an `error`, with at least one acquire and one release among them. Its guards are
+    not checked, and a `+checklocks:` annotation naming a field of that type is reported as
+    not a Mutex unless the type is declared with `+checklockslocktype`. A type with any of
+    those methods that returns no `error` stays a lock.
 *   `lockorder` counts a `TryLock` as taking its lock back on both branches, so an
     acquire on the failure branch of a `TryLock` re-take can give a false order or
     nesting report.

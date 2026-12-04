@@ -372,6 +372,45 @@ type zMutex interface {
 	Unlock() error
 }
 
+type dbMutex struct{}
+
+func (*dbMutex) Lock()           {}
+func (*dbMutex) Unlock()         {}
+func (*dbMutex) RLock() error    { return nil }
+func (*dbMutex) RUnlock() error  { return nil }
+
+type crossMutex struct{}
+
+func (*crossMutex) Lock() error   { return nil }
+func (*crossMutex) Unlock()       {}
+func (*crossMutex) RLock()        {}
+func (*crossMutex) RUnlock() error { return nil }
+
+type mirrorMutex struct{}
+
+func (*mirrorMutex) Lock() error   { return nil }
+func (*mirrorMutex) Unlock() error { return nil }
+func (*mirrorMutex) RLock()        {}
+func (*mirrorMutex) RUnlock()      {}
+
+type dbIfaceMutex interface {
+	Lock()
+	Unlock()
+	RLock() error
+	RUnlock() error
+}
+
+type nestMutex struct{}
+
+func (*nestMutex) NestedLock() error   { return nil }
+func (*nestMutex) NestedUnlock() error { return nil }
+
+type ctxTryMutex struct{}
+
+func (*ctxTryMutex) Lock()                          {}
+func (*ctxTryMutex) TryLock(context.Context) error { return nil }
+func (*ctxTryMutex) Unlock() error                  { return nil }
+
 type tMutex interface {
 	Lock()
 	TryLock(context.Context) error
@@ -392,6 +431,12 @@ var (
 	vChecked *CheckedMutex
 	vZ       zMutex
 	vT       tMutex
+	vDB      *dbMutex
+	vCross   *crossMutex
+	vMirror  *mirrorMutex
+	vDBI     dbIfaceMutex
+	vNest    *nestMutex
+	vCtxTry  *ctxTryMutex
 	vUnnamed struct{}
 )
 `
@@ -408,6 +453,7 @@ var (
 		"vSync": true, "vRW": true, "vLocker": true, "vFoo": true, "vG": true, "vSh": true,
 		"vDecl": false, "vX": false, "vY": false, "vCtx": true, "vUnnamed": false,
 		"vChecked": true, "vZ": true, "vT": true,
+		"vDB": true, "vCross": true, "vMirror": true, "vDBI": true, "vNest": false, "vCtxTry": true,
 	}
 	for name, w := range want {
 		if got := isLockType(pkg.Scope().Lookup(name).Type()); got != w {

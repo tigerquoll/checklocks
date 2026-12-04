@@ -40,18 +40,20 @@ func isLockType(t types.Type) bool {
 	return !isLease(named.Origin())
 }
 
-// isLease reports whether a type has an acquire method and a release method that both
-// return error, read from its declared methods or an interface's explicit methods.
+// isLease reports whether every lock method of a type returns error, with at least one acquire
+// and one release among them, read from its declared methods or an interface's explicit methods.
 func isLease(named *types.Named) bool {
-	var acquires, releases bool
+	var acquires, releases, plain bool
 	note := func(fn *types.Func) {
-		if !lastResultIsError(fn.Type().(*types.Signature)) {
+		op := lockOpName(fn.Name())
+		if op != opAcquire && op != opRelease {
 			return
 		}
-		switch lockOpName(fn.Name()) {
-		case opAcquire:
+		if !lastResultIsError(fn.Type().(*types.Signature)) {
+			plain = true
+		} else if op == opAcquire {
 			acquires = true
-		case opRelease:
+		} else {
 			releases = true
 		}
 	}
@@ -64,7 +66,7 @@ func isLease(named *types.Named) bool {
 			note(named.Method(i))
 		}
 	}
-	return acquires && releases
+	return acquires && releases && !plain
 }
 
 // lastResultIsError reports whether a signature's last result is the error type.

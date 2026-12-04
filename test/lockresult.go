@@ -305,6 +305,20 @@ func lrCheckedAccess(c *lrChecked) int {
 	return c.v // +checklocksfail=invalid field access
 }
 
+// A type with a lock method that returns no error is not a lease.
+
+type dbMutex struct{}
+
+func (*dbMutex) Lock()          {}
+func (*dbMutex) Unlock()        {}
+func (*dbMutex) RLock() error   { return nil }
+func (*dbMutex) RUnlock() error { return nil }
+
+func lrDbLeak(d *dbMutex) {
+	d.Lock()
+	return // +checklocksfail=return with unexpected locks held
+}
+
 // Any other shape keeps its answer.
 
 func lrKeepDiscard(t *lrTry) {
