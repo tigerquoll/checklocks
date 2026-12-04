@@ -172,6 +172,15 @@ func lrHeldThenLock(b *lrBox, ctx context.Context) {
 	b.mu.Unlock()
 }
 
+// Limit: the earlier hold's leak at the failure return is not reported.
+func lrHeldThenLockReturn(b *lrBox, ctx context.Context) {
+	b.mu.Lock(ctx)
+	if err := b.mu.Lock(ctx); err != nil { // +checklocksfail=already locked
+		return
+	}
+	b.mu.Unlock()
+}
+
 // TryLock.
 
 func lrTryStored(t *lrTry) {
@@ -272,6 +281,28 @@ func lrLeaseIface(y yMutex, ctx context.Context) {
 
 func lrLeaseIfaceDrop(y yMutex, ctx context.Context) {
 	y.Unlock(ctx)
+}
+
+// A release alone returning error does not make a lease.
+
+type CheckedMutex struct{}
+
+func (*CheckedMutex) Lock()         {}
+func (*CheckedMutex) Unlock() error { return nil }
+
+type lrChecked struct {
+	mu CheckedMutex
+	// +checklocks:mu
+	v int
+}
+
+func lrCheckedLeak(c *lrChecked) {
+	c.mu.Lock()
+	return // +checklocksfail=return with unexpected locks held
+}
+
+func lrCheckedAccess(c *lrChecked) int {
+	return c.v // +checklocksfail=invalid field access
 }
 
 // Any other shape keeps its answer.

@@ -362,6 +362,22 @@ type CtxMutex struct{}
 func (*CtxMutex) Lock(context.Context) error { return nil }
 func (*CtxMutex) Unlock()                    {}
 
+type CheckedMutex struct{}
+
+func (*CheckedMutex) Lock()         {}
+func (*CheckedMutex) Unlock() error { return nil }
+
+type zMutex interface {
+	Lock()
+	Unlock() error
+}
+
+type tMutex interface {
+	Lock()
+	TryLock(context.Context) error
+	Unlock() error
+}
+
 var (
 	vSync    sync.Mutex
 	vRW      *sync.RWMutex
@@ -373,6 +389,9 @@ var (
 	vX       *xMutex
 	vY       yMutex
 	vCtx     *CtxMutex
+	vChecked *CheckedMutex
+	vZ       zMutex
+	vT       tMutex
 	vUnnamed struct{}
 )
 `
@@ -388,6 +407,7 @@ var (
 	want := map[string]bool{
 		"vSync": true, "vRW": true, "vLocker": true, "vFoo": true, "vG": true, "vSh": true,
 		"vDecl": false, "vX": false, "vY": false, "vCtx": true, "vUnnamed": false,
+		"vChecked": true, "vZ": true, "vT": true,
 	}
 	for name, w := range want {
 		if got := isLockType(pkg.Scope().Lookup(name).Type()); got != w {

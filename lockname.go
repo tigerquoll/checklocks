@@ -19,9 +19,9 @@ import (
 	"strings"
 )
 
-// isLockType reports whether a type is a lock by its own named type: sync.Locker, or a name
-// ending in "Mutex" unless the type is a lease. Type arguments and the package path do not
-// count; an unnamed type is not a lock.
+// isLockType reports whether a type is a lock by its own named type: sync.Locker, a sync type
+// whose name ends in "Mutex", or another such name unless the type is a lease. Type arguments
+// do not count; an unnamed type is not a lock.
 func isLockType(t types.Type) bool {
 	named, ok := namedOf(t)
 	if !ok {
@@ -40,27 +40,31 @@ func isLockType(t types.Type) bool {
 	return !isLease(named.Origin())
 }
 
-// isLease reports whether a type recognised by name only has a release method that returns
-// an error, as a lease that can expire does.
+// isLease reports whether a type has an acquire method and a release method that both
+// return error, read from its declared methods or an interface's explicit methods.
 func isLease(named *types.Named) bool {
+	var acquires, releases bool
+	note := func(fn *types.Func) {
+		if !lastResultIsError(fn.Type().(*types.Signature)) {
+			return
+		}
+		switch lockOpName(fn.Name()) {
+		case opAcquire:
+			acquires = true
+		case opRelease:
+			releases = true
+		}
+	}
 	if iface, ok := named.Underlying().(*types.Interface); ok {
 		for i := 0; i < iface.NumExplicitMethods(); i++ {
-			if releasesWithError(iface.ExplicitMethod(i)) {
-				return true
-			}
+			note(iface.ExplicitMethod(i))
 		}
-		return false
-	}
-	for i := 0; i < named.NumMethods(); i++ {
-		if releasesWithError(named.Method(i)) {
-			return true
+	} else {
+		for i := 0; i < named.NumMethods(); i++ {
+			note(named.Method(i))
 		}
 	}
-	return false
-}
-
-func releasesWithError(fn *types.Func) bool {
-	return lockOpName(fn.Name()) == opRelease && lastResultIsError(fn.Type().(*types.Signature))
+	return acquires && releases
 }
 
 // lastResultIsError reports whether a signature's last result is the error type.

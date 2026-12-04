@@ -840,6 +840,7 @@ func lrTryHeld(a *App, p *Partition) {
 	}
 }
 
+// Limit: lockgap does not count a TryLock loop as taking the lock back.
 // +checklocks:a.mu
 func (a *App) lrRetake(p *Partition) {
 	a.mu.Unlock() // +lockgapfail=does not take it back
@@ -852,5 +853,22 @@ func (a *App) lrRetake(p *Partition) {
 func lrCallRetake(a *App, p *Partition) {
 	a.Lock()
 	a.lrRetake(p) // +lockorderfail=acquiring Partition
+	a.Unlock()
+}
+
+// Limit: a TryLock counts as taking its lock back on both branches, so an acquire on the failure branch is reported.
+// +checklocks:a.mu
+func (a *App) lrRetryFail(p *Partition) {
+	a.mu.Unlock() // +lockgapfail=releases a lock its caller holds and takes it again
+	if !a.mu.TryLock() {
+		p.Lock()
+		p.Unlock()
+		a.mu.Lock()
+	}
+}
+
+func lrCallRetryFail(a *App, p *Partition) {
+	a.Lock()
+	a.lrRetryFail(p) // +lockorderfail=acquiring App|acquiring Partition
 	a.Unlock()
 }
