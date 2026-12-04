@@ -31,31 +31,30 @@ type resultTest struct {
 	success   *ssa.BasicBlock
 }
 
-// testedAcquire recognises the If that ends block and decides on the result of the call
-// before it, with only values of that result in between.
-func (pc *passContext) testedAcquire(block *ssa.BasicBlock) (resultTest, bool) {
+// testedCall recognises the If that ends block and decides on the result of a call in block, and
+// returns the call, the steps of the test and whether the true edge is the success edge.
+func testedCall(block *ssa.BasicBlock) (call *ssa.Call, steps map[ssa.Instruction]bool, onTrue, compared, ok bool) {
 	n := len(block.Instrs)
 	if n < 2 || len(block.Succs) != 2 || block.Succs[0] == block.Succs[1] {
-		return resultTest{}, false
+		return
 	}
-	branch, ok := block.Instrs[n-1].(*ssa.If)
-	if !ok {
-		return resultTest{}, false
+	branch, isIf := block.Instrs[n-1].(*ssa.If)
+	if !isIf {
+		return
 	}
-	// onTrue is whether the If's true edge is the success edge.
-	onTrue, compared := true, false
-	steps := make(map[ssa.Instruction]bool)
+	onTrue = true
+	steps = make(map[ssa.Instruction]bool)
 	v := branch.Cond
 	for done := false; !done; {
 		switch x := v.(type) {
 		case *ssa.UnOp:
 			if x.Op != token.NOT || compared {
-				return resultTest{}, false
+				return
 			}
 			steps[x], onTrue, v = true, !onTrue, x.X
 		case *ssa.BinOp:
 			if compared || (x.Op != token.EQL && x.Op != token.NEQ) {
-				return resultTest{}, false
+				return
 			}
 			switch {
 			case isNilConst(x.Y):
@@ -63,7 +62,7 @@ func (pc *passContext) testedAcquire(block *ssa.BasicBlock) (resultTest, bool) {
 			case isNilConst(x.X):
 				v = x.Y
 			default:
-				return resultTest{}, false
+				return
 			}
 			steps[x], compared = true, true
 			if x.Op == token.NEQ {
@@ -73,23 +72,30 @@ func (pc *passContext) testedAcquire(block *ssa.BasicBlock) (resultTest, bool) {
 			done = true
 		}
 	}
-	var call *ssa.Call
 	switch x := v.(type) {
 	case *ssa.Call:
 		call = x
 		if compared && call.Call.Signature().Results().Len() != 1 {
-			return resultTest{}, false
+			return
 		}
 	case *ssa.Extract:
-		c, ok := x.Tuple.(*ssa.Call)
-		if !ok || !compared || x.Index != c.Call.Signature().Results().Len()-1 {
-			return resultTest{}, false
+		c, isCall := x.Tuple.(*ssa.Call)
+		if !isCall || !compared || x.Index != c.Call.Signature().Results().Len()-1 {
+			return
 		}
 		call, steps[x] = c, true
 	default:
-		return resultTest{}, false
+		return
 	}
-	if call.Block() != block || !onlyResultValues(block, call, steps) {
+	ok = call.Block() == block
+	return
+}
+
+// testedAcquire recognises the If that ends block and decides on the result of the call
+// before it, with only values of that result in between.
+func (pc *passContext) testedAcquire(block *ssa.BasicBlock) (resultTest, bool) {
+	call, steps, onTrue, compared, ok := testedCall(block)
+	if !ok || !onlyResultValues(block, call, steps) {
 		return resultTest{}, false
 	}
 	rt := resultTest{call: call, success: block.Succs[1]}

@@ -474,3 +474,212 @@ func fvPairedCapturedLater(a, b *fvT) {
 	t = b
 	run()
 }
+
+// A literal that relocks between creation and call keeps the wrapper's report.
+func fvLiteralRelock(w *fvW, n *fvT) {
+	w.p.mu.Lock()
+	u := w.p.mu.Unlock
+	func() {
+		w.p.mu.Unlock() // +lockgapfail=taken again
+		w.p = n
+		w.p.mu.Lock()
+	}()
+	u()
+} // +checklocksfail=return with unexpected locks held
+
+func fvLiteralDeferred(w *fvW, n *fvT) {
+	w.p.mu.Lock()
+	u := w.p.mu.Unlock
+	defer u()
+	defer func() {
+		w.p.mu.Unlock() // +lockgapfail=taken again
+		w.p = n
+		w.p.mu.Lock()
+	}()
+} // +checklocksfail=return with unexpected locks held
+
+func fvSeq(yield func(int) bool) { yield(0) }
+
+func fvLiteralRange(w *fvW, n *fvT) {
+	w.p.mu.Lock()
+	u := w.p.mu.Unlock
+	for range fvSeq {
+		w.p.mu.Unlock() // +lockgapfail=taken again
+		w.p = n
+		w.p.mu.Lock()
+	}
+	u()
+} // +checklocksfail=return with unexpected locks held
+
+func fvLiteralNested(w *fvW, n *fvT) {
+	w.p.mu.Lock()
+	u := w.p.mu.Unlock
+	func() {
+		func() {
+			w.p.mu.Unlock() // +checklocksfail=already unlocked +lockgapfail=taken again
+			w.p = n
+			w.p.mu.Lock()
+		}() // +checklocksfail=return with unexpected locks held
+	}()
+	u()
+} // +checklocksfail=return with unexpected locks held
+
+// +checklocks:w.p.mu
+func (w *fvW) relockHeld(n *fvT) {
+	w.p.mu.Unlock() // +lockgapfail=takes it again
+	w.p = n
+	w.p.mu.Lock()
+}
+
+// +checklocksignore
+func (w *fvW) relockIgnored(n *fvT) {
+	w.p.mu.Unlock() // +lockgapfail=taken again
+	w.p = n
+	w.p.mu.Lock()
+}
+
+// A callee with a lock fact or an ignore mark may relock between creation and call.
+func fvCalleeHeld(w *fvW, n *fvT) {
+	w.p.mu.Lock()
+	u := w.p.mu.Unlock
+	w.relockHeld(n)
+	u()
+} // +checklocksfail=return with unexpected locks held
+
+func fvCalleeIgnored(w *fvW, n *fvT) {
+	w.p.mu.Lock()
+	u := w.p.mu.Unlock
+	w.relockIgnored(n)
+	u()
+} // +checklocksfail=return with unexpected locks held
+
+func fvCalleeValue(w *fvW, n *fvT) {
+	w.p.mu.Lock()
+	u := w.p.mu.Unlock
+	r := w.relockHeld
+	r(n)
+	u()
+} // +checklocksfail=return with unexpected locks held
+
+func fvCalleeHeldDeferred(w *fvW, n *fvT) {
+	w.p.mu.Lock()
+	u := w.p.mu.Unlock
+	defer u()
+	w.relockHeld(n)
+} // +checklocksfail=return with unexpected locks held
+
+type fvCfg struct{ fn func() }
+
+func fvRun(c fvCfg) { c.fn() }
+
+// A literal that only makes another literal counts as touching the lock if the made one does.
+func fvLiteralMakesLiteral(w *fvW, n *fvT) {
+	w.p.mu.Lock()
+	u := w.p.mu.Unlock
+	func() {
+		fvRun(fvCfg{fn: func() {
+			w.p.mu.Unlock() // +checklocksfail=already unlocked +lockgapfail=taken again
+			w.p = n
+			w.p.mu.Lock()
+		}}) // +checklocksfail=return with unexpected locks held
+	}()
+	u()
+} // +checklocksfail=return with unexpected locks held
+
+func fvLiteralCallsHelper(w *fvW, n *fvT) {
+	w.p.mu.Lock()
+	u := w.p.mu.Unlock
+	func() { w.relockHeld(n) }()
+	u()
+} // +checklocksfail=return with unexpected locks held
+
+type fvRelocker interface{ relock(w *fvW, n *fvT) }
+
+// A call with no static callee may relock between creation and call.
+func fvInterfaceBetween(w *fvW, n *fvT, r fvRelocker) {
+	w.p.mu.Lock()
+	u := w.p.mu.Unlock
+	r.relock(w, n)
+	u()
+} // +checklocksfail=return with unexpected locks held
+
+func fvFuncValueBetween(w *fvW, f func()) {
+	w.p.mu.Lock()
+	u := w.p.mu.Unlock
+	f()
+	u()
+} // +checklocksfail=return with unexpected locks held
+
+type fvCW struct{ p *fvC }
+
+// A release made between an error-returning acquire and the test of its result keeps the wrapper's report.
+func fvReleaseBeforeTest(w *fvCW, ctx context.Context) error {
+	err := w.p.mu.Lock(ctx)
+	u := w.p.mu.Unlock
+	if err != nil {
+		u()
+		return err // +checklocksfail=return with unexpected locks held
+	}
+	w.p.x = 1
+	u()
+	return nil // +checklocksfail=return with unexpected locks held
+}
+
+func fvReleaseBeforeTestNoLoad(m *CtxMutex, ctx context.Context) error {
+	err := m.Lock(ctx)
+	u := m.Unlock
+	if err != nil {
+		u()
+		return err // +checklocksfail=return with unexpected locks held
+	}
+	u()
+	return nil // +checklocksfail=return with unexpected locks held
+}
+
+func fvReleaseBeforeTestValue(w *fvCW, ctx context.Context) error {
+	l := w.p.mu.Lock
+	err := l(ctx)
+	u := w.p.mu.Unlock
+	if err != nil {
+		u()
+		return err // +checklocksfail=return with unexpected locks held
+	}
+	u()
+	return nil // +checklocksfail=return with unexpected locks held
+}
+
+// The rule looks at one block: a release made in a successor of the test is paired.
+func fvReleaseAfterTest(w *fvCW, ctx context.Context) error {
+	if err := w.p.mu.Lock(ctx); err != nil {
+		u := w.p.mu.Unlock
+		u() // +checklocksfail=already unlocked
+		return err
+	}
+	w.p.mu.Unlock()
+	return nil
+}
+
+func fvReleaseAfterEqTest(w *fvCW, ctx context.Context) {
+	if w.p.mu.Lock(ctx) == nil {
+		u := w.p.mu.Unlock
+		w.p.x = 1
+		u()
+	}
+}
+
+// An acquire's receiver read before an unrelated call, with the binding read after it, is not paired.
+func fvAcquireChainWindow(w *fvW, b *fvT) {
+	p := w.p
+	w.reset(b)
+	p.mu.Lock()
+	u := w.p.mu.Unlock
+	u()
+} // +checklocksfail=return with unexpected locks held
+
+func fvDeferInLoop(w *fvW, n int) { // +checklocksfail=incompatible return states
+	for i := 0; i < n; i++ {
+		w.p.mu.Lock() // +checklocksfail=already locked
+		u := w.p.mu.Unlock
+		defer u()
+	}
+} // +checklocksfail=return with unexpected locks held

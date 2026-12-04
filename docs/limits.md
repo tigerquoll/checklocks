@@ -135,14 +135,16 @@ is also reported as a mismatched unlock.
 ## Method values
 
 *   A path through a field names one lock for the whole function, so reassigning that
-    field while the lock is held, in this function or in a callee, is not seen. Plain
-    code has the same limit.
+    field while the lock is held, in this function or in a callee, is not seen.
 *   Pairing a release method value with its acquire assumes no data race and that a lock
     operation writes no field.
 *   A method value whose receiver reads memory, made away from its lock, keeps the
     wrapper's report, which is a false report.
-*   A lock effect through an interface or func-value call between a method value's
-    creation and its call is not checked.
+*   A paired release keeps the wrapper's report when anything between its creation and its
+    call can touch a lock: a literal with any lock operation, a callee with a lock fact or
+    an ignore, or a call with no static callee. That report is false.
+*   A callee whose release sits under a line-level `+checklocksignore` is not seen by the
+    check for a lock touched between creation and call. Plain code is equally blind to it.
 *   `go u()` through a method value is judged as the wrapper call.
 *   The derived-exclusion scan does not see a lock taken through a method value.
 

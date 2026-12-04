@@ -36,7 +36,7 @@ func (pc *passContext) boundCall(call ssa.CallInstruction) *ssa.CallCommon {
 		return nil
 	}
 	out := bindCall(common, mc)
-	if out == nil || !pc.receiverHolds(call, mc, out) {
+	if !pc.receiverHolds(call, mc, out) {
 		return nil
 	}
 	return out
@@ -49,7 +49,7 @@ func bindCall(common *ssa.CallCommon, mc *ssa.MakeClosure) *ssa.CallCommon {
 	var inner *ssa.CallCommon
 	for _, b := range bf.Blocks {
 		for _, in := range b.Instrs {
-			if c, ok := in.(*ssa.Call); ok && inner == nil {
+			if c, ok := in.(*ssa.Call); ok {
 				inner = c.Common()
 			}
 		}
@@ -59,14 +59,9 @@ func bindCall(common *ssa.CallCommon, mc *ssa.MakeClosure) *ssa.CallCommon {
 		case *ssa.FreeVar:
 			return mc.Bindings[0]
 		case *ssa.Parameter:
-			if i := slices.Index(bf.Params, x); i >= 0 {
-				return common.Args[i]
-			}
+			return common.Args[slices.Index(bf.Params, x)]
 		}
 		return v
-	}
-	if inner == nil {
-		return nil
 	}
 	out := *inner
 	out.Value = remap(inner.Value)
@@ -185,6 +180,9 @@ func equalIndex(a, b ssa.Value) bool {
 // Go fixes it at creation, so a release is right when its receiver is read next to the acquire
 // that took the lock and nothing between creation and call touches that lock.
 func (pc *passContext) receiverHolds(call ssa.CallInstruction, mc *ssa.MakeClosure, direct *ssa.CallCommon) bool {
+	if pc.releaseBeforeTest(mc, direct) {
+		return false
+	}
 	recv := mc.Bindings[0]
 	chain, ok := chainOf(recv)
 	if !ok {
@@ -229,6 +227,28 @@ func (pc *passContext) receiverHolds(call ssa.CallInstruction, mc *ssa.MakeClosu
 	return true
 }
 
+// releaseBeforeTest reports whether mc, a release, is made between an error-returning acquire and
+// the If that tests its result. The failure edge does not drop the lock then.
+func (pc *passContext) releaseBeforeTest(mc *ssa.MakeClosure, direct *ssa.CallCommon) bool {
+	if _, op, _, ok := lockCallSite(pc.pass, direct); !ok || op != opRelease {
+		return false
+	}
+	call, _, _, _, ok := testedCall(mc.Block())
+	if !ok || !lastResultIsError(call.Call.Signature()) {
+		return false
+	}
+	b := mc.Block()
+	if slices.Index(b.Instrs, ssa.Instruction(call)) > slices.Index(b.Instrs, ssa.Instruction(mc)) {
+		return false
+	}
+	common := &call.Call
+	if c := pc.boundCall(call); c != nil {
+		common = c
+	}
+	_, op, _, ok := lockCallSite(pc.pass, common)
+	return ok && op == opAcquire
+}
+
 // acquiredBefore reports whether an acquire of recv comes before mc with only pure instructions
 // between the earliest instruction of either receiver and mc.
 func (pc *passContext) acquiredBefore(mc *ssa.MakeClosure, recv ssa.Value, chain receiverChain) bool {
@@ -241,11 +261,10 @@ func (pc *passContext) acquiredBefore(mc *ssa.MakeClosure, recv ssa.Value, chain
 		if !acquired {
 			if r, ok := pc.acquireRecv(in); ok && equalRecv(r, recv) {
 				acquired = true
-				if ac, ok := chainOf(r); ok {
-					for n := range ac.nodes {
-						if !seen[n] {
-							need[n] = true
-						}
+				ac, _ := chainOf(r)
+				for n := range ac.nodes {
+					if !seen[n] {
+						need[n] = true
 					}
 				}
 				return len(need) == 0
@@ -276,45 +295,80 @@ func (pc *passContext) acquireRecv(in ssa.Instruction) (ssa.Value, bool) {
 	return tryLockRecv(pc, common)
 }
 
-// touchesLock reports whether in operates on the lock recv, or calls a function that takes or drops a lock.
+// touchesLock reports whether in operates on the lock recv, or may take or drop a lock. A nil recv
+// matches any lock operation.
 func (pc *passContext) touchesLock(in ssa.Instruction, recv ssa.Value) bool {
 	call, ok := in.(ssa.CallInstruction)
 	if !ok {
 		return false
 	}
 	common := call.Common()
-	if mc, ok := common.Value.(*ssa.MakeClosure); ok {
-		if bf := mc.Fn.(*ssa.Function); isBoundMethod(bf) {
-			if obj := funcObject(bf); obj != nil && pc.carriesLockFacts(obj) {
-				return true
-			}
-			if c := bindCall(common, mc); c != nil {
-				if _, _, r, ok := lockCallSite(pc.pass, c); ok && equalRecv(r, recv) {
-					return true
-				}
-			}
-		}
-		return false
+	same := func(c *ssa.CallCommon) bool {
+		_, _, r, ok := lockCallSite(pc.pass, c)
+		return ok && (recv == nil || equalRecv(r, recv))
 	}
-	if _, _, r, ok := lockCallSite(pc.pass, common); ok && equalRecv(r, recv) {
+	for _, a := range common.Args {
+		if lit := literalOf(a); lit != nil && pc.literalTouches(lit) {
+			return true
+		}
+	}
+	if lit := literalOf(common.Value); lit != nil {
+		return pc.literalTouches(lit)
+	}
+	if mc, ok := common.Value.(*ssa.MakeClosure); ok {
+		bf := mc.Fn.(*ssa.Function)
+		if obj := funcObject(bf); obj != nil && pc.carriesLockFacts(obj) {
+			return true
+		}
+		return same(bindCall(common, mc))
+	}
+	if same(common) {
 		return true
 	}
-	if fn := common.Method; fn != nil {
-		return pc.carriesLockFacts(fn)
+	callee := common.StaticCallee()
+	if callee == nil {
+		_, builtin := common.Value.(*ssa.Builtin)
+		return !builtin
 	}
-	if callee := common.StaticCallee(); callee != nil {
-		if obj, ok := callee.Object().(*types.Func); ok {
-			return pc.carriesLockFacts(obj)
-		}
+	if obj, ok := callee.Object().(*types.Func); ok {
+		return pc.carriesLockFacts(obj)
 	}
 	return false
 }
 
-// carriesLockFacts reports whether fn is annotated to take or drop a lock.
+// literalOf returns the function literal v makes or names, or nil.
+func literalOf(v ssa.Value) *ssa.Function {
+	switch x := v.(type) {
+	case *ssa.MakeClosure:
+		if fn := x.Fn.(*ssa.Function); !isBoundMethod(fn) {
+			return fn
+		}
+	case *ssa.Function:
+		if x.Parent() != nil {
+			return x
+		}
+	}
+	return nil
+}
+
+// literalTouches reports whether the literal fn, or a literal it makes, holds any lock operation
+// or any call that touchesLock counts.
+func (pc *passContext) literalTouches(fn *ssa.Function) bool {
+	for _, b := range fn.Blocks {
+		for _, in := range b.Instrs {
+			if pc.touchesLock(in, nil) {
+				return true
+			}
+		}
+	}
+	return slices.ContainsFunc(fn.AnonFuncs, pc.literalTouches)
+}
+
+// carriesLockFacts reports whether fn has a lock fact or is marked to be ignored.
 func (pc *passContext) carriesLockFacts(fn *types.Func) bool {
 	var lff lockFunctionFacts
 	pc.importLockFunctionFacts(fn, &lff)
-	return onlyIn(lff.HeldOnExit, lff.HeldOnEntry) || onlyIn(lff.HeldOnEntry, lff.HeldOnExit)
+	return lff.Ignore || len(lff.HeldOnEntry) != 0 || len(lff.HeldOnExit) != 0
 }
 
 // pure reports whether in neither writes memory nor runs code that may.
@@ -452,14 +506,7 @@ func cellRoot(v ssa.Value) ssa.Value {
 			return v
 		}
 		g := fv.Parent()
-		var mc *ssa.MakeClosure
-		if g.Parent() != nil {
-			mc = closureOf(g.Parent(), g)
-		}
-		if mc == nil {
-			return v
-		}
-		v = mc.Bindings[slices.Index(g.FreeVars, fv)]
+		v = closureOf(g.Parent(), g).Bindings[slices.Index(g.FreeVars, fv)]
 	}
 }
 
