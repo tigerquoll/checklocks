@@ -31,8 +31,9 @@ type resultTest struct {
 	success   *ssa.BasicBlock
 }
 
-// testedCall recognises the If that ends block and decides on the result of a call in block, and
-// returns the call, the steps of the test and whether the true edge is the success edge.
+// testedCall recognises the If that ends block and decides on the result of a call in block. It
+// returns the call, the steps of the test, whether the true edge is the success edge, and whether
+// the test compares with nil.
 func testedCall(block *ssa.BasicBlock) (call *ssa.Call, steps map[ssa.Instruction]bool, onTrue, compared, ok bool) {
 	n := len(block.Instrs)
 	if n < 2 || len(block.Succs) != 2 || block.Succs[0] == block.Succs[1] {

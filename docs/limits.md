@@ -135,16 +135,28 @@ is also reported as a mismatched unlock.
 ## Method values
 
 *   A path through a field names one lock for the whole function, so reassigning that
-    field while the lock is held, in this function or in a callee, is not seen.
+    field between the lock and its release, in this function or in a callee, is not seen.
 *   Pairing a release method value with its acquire assumes no data race and that a lock
     operation writes no field.
 *   A method value whose receiver reads memory, made away from its lock, keeps the
     wrapper's report, which is a false report.
 *   A paired release keeps the wrapper's report when anything between its creation and its
-    call can touch a lock: a literal with any lock operation, a callee with a lock fact or
-    an ignore, or a call with no static callee. That report is false.
-*   A callee whose release sits under a line-level `+checklocksignore` is not seen by the
-    check for a lock touched between creation and call. Plain code is equally blind to it.
+    call can touch a lock: a literal with any lock operation, called, deferred or passed
+    directly as an argument; a callee with a lock fact or an ignore; or a call with no
+    static callee, meaning a direct call through an interface or a func value, not an
+    interface method value called through a variable. That report is false when the lock
+    is in fact balanced.
+*   The check for a lock touched between creation and call reads the function's own body.
+    A call there counts by its callee's own lock facts or ignore mark. What the callee
+    runs beneath itself is not seen: an ignored function, a function value, an interface
+    method, or a hook registered earlier. So a callee that releases the lock there, or
+    that swaps the locked object and relocks it, is not reported. Plain code that fixes
+    its receiver early (`defer t.mu.Unlock()`, `p := w.p`) is equally blind to both.
+*   A release value that keeps the wrapper's report is not judged at its call, so a second
+    release through it, after a callee annotated as releasing the lock, is not reported.
+*   An error-returning lock whose error is tested other than by `== nil` or `!= nil`
+    (through a helper, `errors.Is`, or after a block split) is taken as held on both
+    edges, in plain code as through a method value.
 *   `go u()` through a method value is judged as the wrapper call.
 *   The derived-exclusion scan does not see a lock taken through a method value.
 
