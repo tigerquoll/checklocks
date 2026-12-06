@@ -42,6 +42,277 @@ func (pc *passContext) boundCall(call ssa.CallInstruction) *ssa.CallCommon {
 	return out
 }
 
+// phiHoldKey names one use of a maker, for the memo of the receiver rule.
+type phiHoldKey struct {
+	call ssa.CallInstruction
+	mc   *ssa.MakeClosure
+}
+
+func isFuncPhi(phi *ssa.Phi) bool {
+	_, ok := phi.Type().Underlying().(*types.Signature)
+	return ok
+}
+
+// makerPhi reports whether a func Phi has an operand that may touch a lock: a bound lock method
+// or a literal that touches one.
+func (pc *passContext) makerPhi(phi *ssa.Phi) bool {
+	if !isFuncPhi(phi) || pc.phiOff[familyRoot(phi.Parent())] {
+		return false
+	}
+	for _, e := range phi.Edges {
+		mc, ok := e.(*ssa.MakeClosure)
+		if !ok {
+			continue
+		}
+		fn := mc.Fn.(*ssa.Function)
+		if isBoundMethod(fn) {
+			if lockCall(pc.pass, funcObject(fn)) != opNone {
+				return true
+			}
+		} else if pc.literalTouches(fn) {
+			return true
+		}
+	}
+	return false
+}
+
+// carryMakers binds each slot Phi of succ to its operand from block when that is a maker, and
+// leaves it unbound otherwise. Then it drops the bindings whose Phi or maker is in a block of dies,
+// and those from which no use of the Phi is reachable.
+func (pc *passContext) carryMakers(fn *ssa.Function, block, succ *ssa.BasicBlock, ls *lockState, dies map[*ssa.BasicBlock]bool) *lockState {
+	si := pc.relevantSlots(fn)
+	if si == nil || !si.funcPhis {
+		return ls
+	}
+	idx := slices.Index(succ.Preds, block)
+	var changes map[*ssa.Phi]*ssa.MakeClosure
+	for slot := range si.slots {
+		phi, ok := slot.(*ssa.Phi)
+		if !ok || !isFuncPhi(phi) {
+			continue
+		}
+		held, _ := ls.stored[phi].(*ssa.MakeClosure)
+		mc := held
+		if phi.Block() == succ {
+			mc, _ = phi.Edges[idx].(*ssa.MakeClosure)
+		}
+		if mc != nil && (dies[phi.Block()] || dies[mc.Block()] || !pc.phiLive(phi)[succ]) {
+			mc = nil
+		}
+		if mc != held {
+			if changes == nil {
+				changes = make(map[*ssa.Phi]*ssa.MakeClosure)
+			}
+			changes[phi] = mc
+		}
+	}
+	if changes == nil {
+		return ls
+	}
+	s := ls.fork()
+	s.modify()
+	for phi, mc := range changes {
+		if mc == nil {
+			delete(s.stored, phi)
+		} else {
+			s.stored[phi] = mc
+		}
+	}
+	return s
+}
+
+// phiLive returns the blocks from which a use of phi is reachable, over back edges too. A deferred
+// call that is resolved at the unwind uses phi in every block.
+func (pc *passContext) phiLive(phi *ssa.Phi) map[*ssa.BasicBlock]bool {
+	if m, ok := pc.phiLiveness[phi]; ok {
+		return m
+	}
+	m := make(map[*ssa.BasicBlock]bool)
+	var work []*ssa.BasicBlock
+	for _, r := range *phi.Referrers() {
+		switch c := r.(type) {
+		case *ssa.Call:
+			if c.Call.Value == phi {
+				work = append(work, c.Block())
+			}
+		case *ssa.Defer:
+			if c.Call.Value == phi && pc.deferRelevant(c) {
+				work = append(work, phi.Parent().Blocks...)
+			}
+		}
+	}
+	for len(work) > 0 {
+		b := work[len(work)-1]
+		work = work[:len(work)-1]
+		if !m[b] {
+			m[b] = true
+			work = append(work, b.Preds...)
+		}
+	}
+	if pc.phiLiveness == nil {
+		pc.phiLiveness = make(map[*ssa.Phi]map[*ssa.BasicBlock]bool)
+	}
+	pc.phiLiveness[phi] = m
+	return m
+}
+
+// walkMark is the walk state checkFunction takes back to solve a function again.
+type walkMark struct {
+	records, pending, decisions, marked, givenUp, walks, gaveUps int
+	overBudget                                                   bool
+	unjoined                                                     map[*ssa.Function]bool
+	engineGaveUp                                                 map[*ssa.Function]string
+	opGains                                                      map[ssa.Instruction]map[pathKey]lockPath
+}
+
+func (pc *passContext) markWalk() walkMark {
+	m := walkMark{len(pc.records), len(pc.pending), pc.decisionMark(), len(pc.marked), len(pc.givenUp), pc.walks, pc.pflag.gaveUps, pc.overBudget, maps.Clone(pc.unjoined), nil, nil}
+	if pc.engine != nil {
+		m.engineGaveUp = maps.Clone(pc.engine.gaveUp)
+		for inst, gains := range pc.engine.opGains {
+			if m.opGains == nil {
+				m.opGains = make(map[ssa.Instruction]map[pathKey]lockPath)
+			}
+			m.opGains[inst] = maps.Clone(gains)
+		}
+	}
+	return m
+}
+
+func (pc *passContext) rewindWalk(m walkMark) {
+	pc.records, pc.pending = pc.records[:m.records], pc.pending[:m.pending]
+	pc.withdrawDecisions(m.decisions)
+	for _, f := range pc.marked[m.marked:] {
+		delete(pc.functions, f)
+	}
+	pc.marked = pc.marked[:m.marked]
+	for _, f := range pc.givenUp[m.givenUp:] {
+		delete(pc.givenUpSet, f)
+	}
+	pc.givenUp = pc.givenUp[:m.givenUp]
+	pc.unjoined = m.unjoined
+	if pc.engine != nil {
+		pc.engine.gaveUp, pc.engine.opGains = m.engineGaveUp, m.opGains
+	}
+	pc.walks, pc.overBudget, pc.pflag.gaveUps = m.walks, m.overBudget, m.gaveUps
+}
+
+// familyRoot returns the top-level function enclosing fn: the root of the family slotPass solves.
+func familyRoot(fn *ssa.Function) *ssa.Function {
+	for fn.Parent() != nil {
+		fn = fn.Parent()
+	}
+	return fn
+}
+
+// withoutFuncPhis turns func Phi slots off for good in fn's whole family, and drops what was built
+// with them, so every later walk of a member solves as it would without them.
+func (pc *passContext) withoutFuncPhis(fn *ssa.Function) {
+	if pc.phiOff == nil {
+		pc.phiOff = make(map[*ssa.Function]bool)
+	}
+	root := familyRoot(fn)
+	pc.phiOff[root] = true
+	for work := []*ssa.Function{root}; len(work) > 0; {
+		f := work[len(work)-1]
+		work = append(work[:len(work)-1], f.AnonFuncs...)
+		delete(pc.slotInfos, f)
+		for _, b := range f.Blocks {
+			for _, in := range b.Instrs {
+				if d, ok := in.(*ssa.Defer); ok {
+					if _, isPhi := d.Call.Value.(*ssa.Phi); isPhi {
+						delete(pc.relevantDefers, d)
+					}
+				}
+			}
+		}
+	}
+	pc.storeScans = nil
+}
+
+// familyFuncPhis reports whether a member of fn's family has a func Phi slot.
+func (pc *passContext) familyFuncPhis(fn *ssa.Function) bool {
+	for work := []*ssa.Function{familyRoot(fn)}; len(work) > 0; {
+		f := work[len(work)-1]
+		work = append(work[:len(work)-1], f.AnonFuncs...)
+		if si := pc.relevantSlots(f); si != nil && si.funcPhis {
+			return true
+		}
+	}
+	return false
+}
+
+// phiRoots visits, for a call of a func Phi of makers, what a direct call of each operand visits.
+func (pc *passContext) phiRoots(call ssa.CallInstruction, phi *ssa.Phi, args []ssa.Value, visit, load func(ssa.Value), sub func(*ssa.Function) *slotInfo, aliasArgs func()) {
+	if _, isGo := call.(*ssa.Go); isGo || !pc.makerPhi(phi) {
+		return
+	}
+	for _, e := range phi.Edges {
+		mc, ok := e.(*ssa.MakeClosure)
+		if !ok {
+			continue
+		}
+		clfn := mc.Fn.(*ssa.Function)
+		for i, fv := range clfn.FreeVars {
+			if sub(clfn).loaded[fv] || pc.hasAliasFacts(fv) {
+				load(mc.Bindings[i])
+				visit(mc.Bindings[i])
+			}
+		}
+		visitParamArgs(sub(clfn), clfn, args, visit)
+	}
+	aliasArgs()
+}
+
+// phiCall returns the maker the func Phi called by call holds in ls. For a bound maker whose receiver
+// holds at the call it also returns the direct call it stands for; where the rule fails it returns neither.
+func (pc *passContext) phiCall(call ssa.CallInstruction, ls *lockState) (*ssa.MakeClosure, *ssa.CallCommon) {
+	phi, ok := call.Common().Value.(*ssa.Phi)
+	if !ok {
+		return nil, nil
+	}
+	// A no-op defer's replay state is not the state it was pushed in.
+	if d, ok := call.(*ssa.Defer); ok && !pc.deferRelevant(d) {
+		return nil, nil
+	}
+	mc, _ := ls.stored[phi].(*ssa.MakeClosure)
+	if mc == nil {
+		return nil, nil
+	}
+	if !isBoundMethod(mc.Fn.(*ssa.Function)) {
+		return mc, nil
+	}
+	direct := bindCall(call.Common(), mc)
+	key := phiHoldKey{call, mc}
+	holds, ok := pc.phiHolds[key]
+	if !ok {
+		holds = pc.receiverHolds(call, mc, direct)
+		if pc.phiHolds == nil {
+			pc.phiHolds = make(map[phiHoldKey]bool)
+		}
+		pc.phiHolds[key] = holds
+	}
+	if !holds {
+		return nil, nil
+	}
+	return mc, direct
+}
+
+// deferredMakerPhi reports whether d defers a slot Phi of bound makers only, off every cycle, so
+// the binding at the unwind is the one the Phi had at the defer.
+func (pc *passContext) deferredMakerPhi(d *ssa.Defer, phi *ssa.Phi) bool {
+	fn := d.Parent()
+	if si := pc.relevantSlots(fn); si == nil || !si.slots[phi] || pc.cfgOf(fn).cyclic[d.Block()] {
+		return false
+	}
+	for _, e := range phi.Edges {
+		if mc, ok := e.(*ssa.MakeClosure); !ok || !isBoundMethod(mc.Fn.(*ssa.Function)) {
+			return false
+		}
+	}
+	return true
+}
+
 // bindCall returns the call the wrapper of mc makes, with its receiver and parameters replaced by
 // the binding of mc and the arguments of common.
 func bindCall(common *ssa.CallCommon, mc *ssa.MakeClosure) *ssa.CallCommon {
@@ -296,7 +567,7 @@ func (pc *passContext) acquireRecv(in ssa.Instruction) (ssa.Value, bool) {
 }
 
 // touchesLock reports whether in operates on the lock recv, or may take or drop a lock. A nil recv
-// matches any lock operation.
+// matches any lock operation. A call with no static callee is taken to touch no lock.
 func (pc *passContext) touchesLock(in ssa.Instruction, recv ssa.Value) bool {
 	call, ok := in.(ssa.CallInstruction)
 	if !ok {
@@ -327,8 +598,7 @@ func (pc *passContext) touchesLock(in ssa.Instruction, recv ssa.Value) bool {
 	}
 	callee := common.StaticCallee()
 	if callee == nil {
-		_, builtin := common.Value.(*ssa.Builtin)
-		return !builtin
+		return false
 	}
 	if obj, ok := callee.Object().(*types.Func); ok {
 		return pc.carriesLockFacts(obj)

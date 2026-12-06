@@ -237,6 +237,8 @@ func (pc *passContext) deferRelevant(d *ssa.Defer) (relevant bool) {
 			}
 		case *ssa.MakeClosure:
 			return true
+		case *ssa.Phi:
+			return pc.deferredMakerPhi(d, fn)
 		default:
 			return false
 		}

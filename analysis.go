@@ -482,8 +482,12 @@ func (pc *passContext) checkGlobalAccess(wc *walkContext, inst ssa.Instruction, 
 
 func (pc *passContext) checkCall(site callSite, wc *walkContext, ls *lockState) {
 	pc.recordHeld(site.instr, site.run, wc, ls)
+	var maker *ssa.MakeClosure
 	if site.instr != nil {
 		site.common = pc.boundCall(site.instr)
+		if site.common == nil {
+			maker, site.common = pc.phiCall(site.instr, ls)
+		}
 	}
 	lff := wc.lff
 	// A range-over-func body runs only during the iterator call, so it is walked here with
@@ -572,6 +576,10 @@ func (pc *passContext) checkCall(site callSite, wc *walkContext, ls *lockState) 
 			pc.checkFreshArgs(wc, site.instr, forced || mlff.Ignore || lff.Ignore)
 		}
 		pc.checkClosure(site, wc, fn, ls)
+	case *ssa.Phi:
+		if maker != nil {
+			pc.checkClosure(site, wc, maker, ls)
+		}
 	default:
 		return
 	}
@@ -936,7 +944,15 @@ func (pc *passContext) checkClosure(site callSite, wc *walkContext, fn *ssa.Make
 	}
 	pc.walkLiteral(site, wc, clfn, &nlff, ls, func(clls *lockState) {
 		for i, fv := range clfn.FreeVars {
-			clls.store(fv, fn.Bindings[i])
+			b := fn.Bindings[i]
+			if outer, ok := b.(*ssa.FreeVar); ok {
+				// Bind to what the enclosing free variable stands for, as a range body does. After a store
+				// through it, stored holds the element rather than the binding, so the binding is kept.
+				if bound, ok := clls.stored[outer]; ok && !isFreeVar(bound) && clls.stored[bound] != nil && types.Identical(bound.Type(), outer.Type()) {
+					b = bound
+				}
+			}
+			clls.store(fv, b)
 		}
 		for i, arg := range site.Common().Args {
 			clls.bind(clfn.Params[i], arg)
@@ -1724,6 +1740,12 @@ func (pc *passContext) checkFunction(site callSite, outer *walkContext, fn *ssa.
 		}
 	}
 
+	var mark walkMark
+	family := outer == nil && !pc.phiOff[familyRoot(fn)] && pc.familyFuncPhis(fn)
+	if family {
+		mark = pc.markWalk()
+	}
+retry:
 	// The objects under construction in this function, which the guard checks below
 	// consult. computeFresh sees the enclosing walk's state, nil outside any walk.
 	var outerFresh *freshState
@@ -1752,9 +1774,10 @@ func (pc *passContext) checkFunction(site callSite, outer *walkContext, fn *ssa.
 		roots = append(roots, fn.Blocks[0])
 	}
 	recordsAt, pendingAt, decisionsAt, markedAt := len(pc.records), len(pc.pending), pc.decisionMark(), len(pc.marked)
-	pinned := false
+	pinned, fellBack := false, false
 	if asgs := pc.flagRuns(fn, parent); asgs != nil && len(roots) == 1 {
 		pinned = pc.walkPinned(asgs, wc, roots[0], ls)
+		fellBack = !pinned
 	}
 	for _, root := range roots {
 		if pinned {
@@ -1770,6 +1793,13 @@ func (pc *passContext) checkFunction(site callSite, outer *walkContext, fn *ssa.
 		} else {
 			pc.decideReturns(fn, lff.Ignore, context, root.Index, wc.returnStates)
 		}
+	}
+
+	if family && (wc.gaveUp || pc.overBudget || fellBack || pc.pflag.gaveUps > mark.gaveUps) {
+		family = false
+		pc.rewindWalk(mark)
+		pc.withoutFuncPhis(fn)
+		goto retry
 	}
 
 	if pc.overBudget && outer != nil {

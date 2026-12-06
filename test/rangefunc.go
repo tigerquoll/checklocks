@@ -137,7 +137,7 @@ func testRangeFuncDeferReturn(tc *oneGuardStruct) int {
 	return 0
 }
 
-// A loop in a loop and in a called literal reach the lock; a literal in a body is one hop too far.
+// A loop in a loop and in a called literal reach the lock, and so does a literal in a body.
 func testRangeFuncNested(tc *oneGuardStruct) {
 	tc.mu.Lock()
 	for range rangeSeq {
@@ -152,7 +152,7 @@ func testRangeFuncNested(tc *oneGuardStruct) {
 	}()
 	for range rangeSeq {
 		func() {
-			tc.guardedField++ // +checklocksfail
+			tc.guardedField++
 		}()
 	}
 	tc.mu.Unlock()

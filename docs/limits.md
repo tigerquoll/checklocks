@@ -141,11 +141,11 @@ is also reported as a mismatched unlock.
 *   A method value whose receiver reads memory, made away from its lock, keeps the
     wrapper's report, which is a false report.
 *   A paired release keeps the wrapper's report when anything between its creation and its
-    call can touch a lock: a literal with any lock operation, called, deferred or passed
-    directly as an argument; a callee with a lock fact or an ignore; or a call with no
-    static callee, meaning a direct call through an interface or a func value, not an
-    interface method value called through a variable. That report is false when the lock
-    is in fact balanced.
+    call can touch a lock: a literal with any lock operation (a lock operation made through
+    a func variable inside the literal is not counted), called, deferred or passed
+    directly as an argument, or a callee with a lock fact or an ignore. That report is
+    false when the lock is in fact balanced. A direct call through an interface or a func
+    value between creation and call is taken to touch nothing, as plain code takes it.
 *   The check for a lock touched between creation and call reads the function's own body.
     A call there counts by its callee's own lock facts or ignore mark. What the callee
     runs beneath itself is not seen: an ignored function, a function value, an interface
@@ -157,6 +157,11 @@ is also reported as a mismatched unlock.
 *   An error-returning lock whose error is tested other than by `== nil` or `!= nil`
     (through a helper, `errors.Is`, or after a block split) is taken as held on both
     edges, in plain code as through a method value.
+*   A func variable at a loop head, a deferred func variable with a literal operand or in a
+    loop, and a func variable with an operand that is not a method value or a literal keep
+    today's report.
+*   A function family in which a walk gave up with func variables tracked: that walk and
+    every later walk of the family are solved without them.
 *   `go u()` through a method value is judged as the wrapper call.
 *   The derived-exclusion scan does not see a lock taken through a method value.
 

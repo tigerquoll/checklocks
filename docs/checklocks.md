@@ -523,7 +523,10 @@ acts as the direct call `t.M()` when its receiver reads no memory, or when it is
 release made next to the acquire of the same lock with no store to what the receiver
 reads, or, for a method value that is not a release called with `f()`, when nothing
 between the method value and its call can write memory. A release made between an
-error-returning lock and the test of its error keeps the wrapper's report. Otherwise
+error-returning lock and the test of its error keeps the wrapper's report. A func
+variable that holds a method value or a literal acts as that value where it is called,
+when the method value would act as the direct call there; deferred, it does so when
+every path assigns it a method value and the defer is not in a loop. Otherwise
 the call is checked through the bound-method wrapper, and the diagnostics are about
 the call inside it: a lock-op method value other than one a declared function only
 returns, a method value of an annotated non-lock method (escaping or called locally),

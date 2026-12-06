@@ -91,6 +91,15 @@ type passContext struct {
 	// relevantDefers memoises deferRelevant per defer site.
 	relevantDefers map[*ssa.Defer]bool
 
+	// phiHolds memoises the receiver rule per call and maker of a func Phi.
+	phiHolds map[phiHoldKey]bool
+
+	// phiOff holds the family roots whose walks solve without func Phi slots, after a give-up with them.
+	phiOff map[*ssa.Function]bool
+
+	// phiLiveness memoises phiLive per func Phi.
+	phiLiveness map[*ssa.Phi]map[*ssa.BasicBlock]bool
+
 	// cfgs holds the block graph facts of each function, read by every solve of it.
 	cfgs map[*ssa.Function]*cfgFacts
 

@@ -33,12 +33,16 @@ type slotInfo struct {
 	// stores holds the addresses the function stores to.
 	stores map[ssa.Value][]ssa.Value
 
-	// slots are the stored addresses the function loads; nil until relevantSlots asks.
+	// slots are the stored addresses the function loads and its func Phis of makers; nil until
+	// relevantSlots asks.
 	slots map[ssa.Value]bool
+
+	// funcPhis is set when slots holds a func Phi.
+	funcPhis bool
 }
 
-// relevantSlots returns the slots of fn whose stored values a lock resolution may load, and the flag
-// of each unlock-once closure fn makes, computed once from fn's code and facts, never from walk state.
+// relevantSlots returns the slots of fn whose stored values a lock resolution may load, the flag
+// of each unlock-once closure fn makes and each func Phi of makers, unless fn is solved without them.
 // It resolves no values: it follows the operands valueAndObject follows.
 func (pc *passContext) relevantSlots(fn *ssa.Function) *slotInfo {
 	si := pc.slotPass(fn)
@@ -53,9 +57,15 @@ func (pc *passContext) relevantSlots(fn *ssa.Function) *slotInfo {
 	}
 	for _, b := range fn.Blocks {
 		for _, inst := range b.Instrs {
-			if mc, ok := inst.(*ssa.MakeClosure); ok {
-				if o := pc.onceOf(mc.Fn.(*ssa.Function)); o != nil && o.mc == mc {
+			switch x := inst.(type) {
+			case *ssa.MakeClosure:
+				if o := pc.onceOf(x.Fn.(*ssa.Function)); o != nil && o.mc == x {
 					si.slots[o.alloc] = true
+				}
+			case *ssa.Phi:
+				if pc.makerPhi(x) {
+					si.slots[x] = true
+					si.funcPhis = true
 				}
 			}
 		}
@@ -73,10 +83,7 @@ func (pc *passContext) slotPass(fn *ssa.Function) *slotInfo {
 	if si, ok := pc.slotInfos[fn]; ok {
 		return si
 	}
-	root := fn
-	for root.Parent() != nil {
-		root = root.Parent()
-	}
+	root := familyRoot(fn)
 	members := []*ssa.Function{fn}
 	for work := []*ssa.Function{root}; len(work) > 0; {
 		f := work[len(work)-1]

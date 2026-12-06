@@ -253,6 +253,7 @@ func (sv *solver) carry(block, succ *ssa.BasicBlock, ls *lockState) *lockState {
 	} else {
 		dies = sv.cfg.redefined[succ]
 	}
+	ls = sv.pc.carryMakers(sv.wc.fn, block, succ, ls, dies)
 	if dies == nil {
 		return ls
 	}
