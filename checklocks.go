@@ -228,6 +228,8 @@ const (
 	entryResolve       decisionKind = "entryResolve"
 	entryDuplicate     decisionKind = "entryDuplicate"
 	incompatibleReturn decisionKind = "incompatibleReturn"
+	returnNilRoot      decisionKind = "returnNilRoot"
+	unlockFuncCheck    decisionKind = "unlockFuncCheck"
 	loopOverflow       decisionKind = "loopOverflow"
 )
 

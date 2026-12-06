@@ -262,6 +262,69 @@ variables is not treated this way. Statements before the return are not
 examined, so the accessor of a lazily initialised singleton, which runs an
 initialiser and then returns the variable, is included.
 
+### Functions that return the func that releases their lock
+
+A function that returns holding a lock may name the func result that releases it:
+
+```go
+// +checklocksacquire:c.mu
+// +checklocksunlockfunc:unlock
+func (p *pool) get(id int) (c *client, unlock func()) {
+    if c = p.find(id); c == nil {
+        return nil, nil
+    }
+    c.mu.Lock()
+    return c, c.mu.Unlock
+}
+
+func use(p *pool) {
+    c, unlock := p.get(1)
+    if c == nil {
+        return
+    }
+    c.x = 1
+    unlock()
+}
+```
+
+`+checklocksunlockfunc:<name>` names a result of the function. It is reported at the function, and
+the function then has no releaser, when:
+
+*   the function acquires no lock: `annotation +checklocksunlockfunc needs a +checklocksacquire annotation`;
+*   it acquires more than one: `needs exactly one acquired lock`;
+*   `<name>` is not a named result: `names no result <name>`;
+*   the result is not a `func()`: `result <name> is not a func()`;
+*   the marker appears twice: `appears more than once`.
+
+The acquire set is what the function holds on exit and did not hold on entry, so a
+`+checklocks` precondition is not part of it. The marker may come before or after the
+acquire annotation. A function with one result has no effect at callers.
+
+At each return that holds the acquire set the releaser result must be a method value of
+`Unlock` on the lock the annotation names, or of `RUnlock` for `+checklocksacquireread`. Any
+other value is reported as `return value <name> is not a releaser of <locks>`, including a func
+literal that unlocks. The helper keeps its facts, and its callers trust them.
+
+A return whose result the acquire annotation roots the lock at, and which returns nil for
+that result, expects none of the acquire set. Any lock still held there is reported as
+unexpected, and the return is left out of the incompatible return states comparison.
+
+In a caller, calling the result releases the lock the call acquired, and so does
+`defer unlock()`. A result held in a func variable that joins other funcs
+is followed per edge: an edge that is not a releaser, such as `func() {}`, binds nothing.
+On the branch where the result the lock is rooted at tests nil, the lock is dropped.
+The test may come in a later block than the call.
+
+A releaser used in any other way is unknown, and the caller keeps the lock and is
+reported at its return: passed to a call, stored, returned, captured by a literal, or
+started with `go`. For a lock rooted at a parameter or receiver, the argument must be
+read from a variable no literal writes and nothing between the acquire and the release
+writes; otherwise the releaser is unknown too.
+
+This differs from `+checklocksignore`, which checks nothing: the helper's returns are
+checked, and a dropped or doubled releaser in a caller is reported, within the limits
+for loops and escapes.
+
 ## Lock types and aliases
 
 A type that wraps a lock may be declared to be one, with

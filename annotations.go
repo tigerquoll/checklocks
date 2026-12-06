@@ -24,6 +24,7 @@ const (
 	checkLocksReleasesRead   = "// +checklocksreleaseread:"
 	checkLocksExcludes       = "// +checklocksexclude:"
 	checkLocksExcludesWrite  = "// +checklocksexcludewrite:"
+	checkLocksUnlockFunc     = "// +checklocksunlockfunc:"
 	checkLocksIgnore         = "// +checklocksignore"
 	checkLocksForce          = "// +checklocksforce"
 	checkLocksFail           = "// +checklocksfail"

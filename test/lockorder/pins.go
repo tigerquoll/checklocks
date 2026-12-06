@@ -328,3 +328,25 @@ func (a *App) zzFlagDeferOffReturn(b *App, p *Partition, c bool) {
 		return
 	}
 }
+
+// +checklocksacquire:a.mu
+// +checklocksunlockfunc:unlock
+func zzGetApp(src *App, ok bool) (a *App, unlock func()) {
+	if !ok {
+		return nil, nil
+	}
+	a = src
+	a.mu.Lock()
+	return a, a.mu.Unlock
+}
+
+// Pins the release through a func result: no edge leaves the released lock.
+func zzUnlockFuncEdge(src *App, p *Partition) {
+	a, unlock := zzGetApp(src, true)
+	if a == nil {
+		return
+	}
+	unlock()
+	p.Lock()
+	p.Unlock()
+}

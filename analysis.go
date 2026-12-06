@@ -587,6 +587,12 @@ func (pc *passContext) checkCall(site callSite, wc *walkContext, ls *lockState) 
 	case *ssa.Phi, *ssa.UnOp:
 		if maker != nil {
 			pc.checkClosure(site, wc, maker, ls)
+		} else if x := pc.storedReleaser(site, ls); x != nil {
+			pc.unlockCall(site, wc, ls, x)
+		}
+	case *ssa.Extract:
+		if site.instr != nil && !site.held {
+			pc.unlockCall(site, wc, ls, fn)
 		}
 	default:
 		return
@@ -1251,6 +1257,9 @@ type callSite struct {
 	// common replaces the instruction's CallCommon: the direct call a method value's call stands for.
 	common *ssa.CallCommon
 
+	// result replaces the call value Result returns, for a release applied through a func result.
+	result ssa.Value
+
 	// run is the return that runs a deferred call; nil at a panic and elsewhere.
 	run *ssa.RunDefers
 
@@ -1288,9 +1297,12 @@ func (s callSite) Common() *ssa.CallCommon {
 	return s.instr.Common()
 }
 
-// Result returns the call's value, or an untyped nil for any other site, where
-// Value is a nil *ssa.Call that would otherwise pass as a non-nil interface.
+// Result returns the result override when set, else the call's value, or an untyped nil for any
+// other site, where Value is a nil *ssa.Call that would otherwise pass as a non-nil interface.
 func (s callSite) Result() ssa.Value {
+	if s.result != nil {
+		return s.result
+	}
 	if s.kind != siteCall {
 		return nil
 	}
@@ -1569,7 +1581,11 @@ func (pc *passContext) transferBlock(wc *walkContext, block *ssa.BasicBlock, par
 			resolve := func(fg functionGuardInfo) resolvedValue {
 				return fg.Resolver.resolveStatic(pc, ls, wc.fn, rv)
 			}
-			for _, g := range resolveGuards(rls, wc.lff.HeldOnExit, nil, resolve) {
+			nilRoot := nilRootGuards(wc.lff, rv)
+			for _, name := range slices.Sorted(maps.Keys(nilRoot)) {
+				pc.decide(at, returnNilRoot, true, name)
+			}
+			for _, g := range resolveGuards(rls, wc.lff.HeldOnExit, nilRoot, resolve) {
 				if g.rv.unavailable {
 					continue
 				}
@@ -1601,12 +1617,15 @@ func (pc *passContext) transferBlock(wc *walkContext, block *ssa.BasicBlock, par
 			}
 			// Check for other locks, but only if the above didn't trip.
 			if !failed {
-				counted := rls.countOnReturn(wc.entryLocks) == len(wc.lff.HeldOnExit)
+				counted := rls.countOnReturn(wc.entryLocks) == len(wc.lff.HeldOnExit)-len(nilRoot)
 				pc.decide(at, returnCount, counted)
 				if !counted && !wc.lff.Ignore {
 					pc.maybeFailLocks(rls, pos, "return with unexpected locks held (locks: %s)", rls.String())
 				} else if !counted {
 					pc.suppressed()
+				}
+				if counted && wc.lff.UnlockFunc != 0 && len(nilRoot) == 0 {
+					pc.checkUnlockFunc(wc, rv, rls, at)
 				}
 				if wc.rangeEntry != nil && !isBreakExit(rv) {
 					// An iteration must end holding the loop's locks, or the next one starts without them.

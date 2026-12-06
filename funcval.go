@@ -53,13 +53,16 @@ func isFuncPhi(phi *ssa.Phi) bool {
 	return ok
 }
 
-// makerPhi reports whether a func Phi has an operand that may touch a lock: a bound lock method
-// or a literal that touches one.
+// makerPhi reports whether a func Phi has an operand that may touch a lock: a bound lock method,
+// a literal that touches one, or the releaser result of a call.
 func (pc *passContext) makerPhi(phi *ssa.Phi) bool {
 	if !isFuncPhi(phi) || pc.phiOff[familyRoot(phi.Parent())] {
 		return false
 	}
 	for _, e := range phi.Edges {
+		if _, _, ok := pc.releaserMaker(e); ok {
+			return true
+		}
 		mc, ok := e.(*ssa.MakeClosure)
 		if !ok {
 			continue
@@ -76,6 +79,19 @@ func (pc *passContext) makerPhi(phi *ssa.Phi) bool {
 	return false
 }
 
+// makerValue returns v when it is a func maker: a closure or the releaser result of a call.
+func (pc *passContext) makerValue(v ssa.Value) ssa.Value {
+	switch x := v.(type) {
+	case *ssa.MakeClosure:
+		return x
+	case *ssa.Extract:
+		if _, _, ok := pc.releaserMaker(x); ok {
+			return x
+		}
+	}
+	return nil
+}
+
 // carryMakers binds each slot Phi of succ to its operand from block when that is a maker, and
 // leaves it unbound otherwise. Then it drops the bindings whose Phi or maker is in a block of dies,
 // and those from which no use of the Phi is reachable.
@@ -85,23 +101,23 @@ func (pc *passContext) carryMakers(fn *ssa.Function, block, succ *ssa.BasicBlock
 		return ls
 	}
 	idx := slices.Index(succ.Preds, block)
-	var changes map[*ssa.Phi]*ssa.MakeClosure
+	var changes map[*ssa.Phi]ssa.Value
 	for slot := range si.slots {
 		phi, ok := slot.(*ssa.Phi)
 		if !ok || !isFuncPhi(phi) {
 			continue
 		}
-		held, _ := ls.stored[phi].(*ssa.MakeClosure)
+		held := pc.makerValue(ls.stored[phi])
 		mc := held
 		if phi.Block() == succ {
-			mc, _ = phi.Edges[idx].(*ssa.MakeClosure)
+			mc = pc.makerValue(phi.Edges[idx])
 		}
-		if mc != nil && (dies[phi.Block()] || dies[mc.Block()] || !pc.phiLive(phi)[succ]) {
+		if mc != nil && (dies[phi.Block()] || dies[mc.(ssa.Instruction).Block()] || !pc.phiLive(phi)[succ]) {
 			mc = nil
 		}
 		if mc != held {
 			if changes == nil {
-				changes = make(map[*ssa.Phi]*ssa.MakeClosure)
+				changes = make(map[*ssa.Phi]ssa.Value)
 			}
 			changes[phi] = mc
 		}

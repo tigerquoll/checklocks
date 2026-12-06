@@ -78,7 +78,8 @@ func (sv *solver) transfer(item workItem) {
 
 	if rls != nil {
 		text, summary := rls.acquiredString(wc.entryLocks)
-		if !isRangeBody(wc.fn) {
+		ret, _ := block.Instrs[len(block.Instrs)-1].(*ssa.Return)
+		if !isRangeBody(wc.fn) && len(nilRootGuards(wc.lff, ret)) == 0 {
 			wc.returnStates[summary] = text
 		}
 		wc.exits = append(wc.exits, rls)

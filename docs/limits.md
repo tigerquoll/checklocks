@@ -178,6 +178,23 @@ is also reported as a mismatched unlock.
 *   A holder's run method is assumed to run its funcs after its own lock effects; a body that
     runs them first is not checked.
 
+## Functions that return their release
+
+*   A releaser that is a func literal is reported, even when it unlocks the right lock;
+    only a bound `Unlock` or `RUnlock` is accepted.
+*   A releaser covers one lock. A function acquiring more than one is reported.
+*   A function with one result has no tuple to extract from, and a call through a method
+    value or an interface is not a releaser; neither is followed.
+*   A helper that contains a `defer` is reported at its returns, because its results are
+    not read as values.
+*   `go unlock()` leaves the lock held in the caller.
+*   A nil test on the releaser is not a split: `if unlock == nil` does not drop the lock.
+*   A deferred func variable that joins releasers is not followed.
+*   A releaser that is passed on, stored, returned or captured is unknown there, and the lock stays held.
+    If the caller also calls it, that call releases the lock and the escape is not reported.
+*   A result-rooted lock that leaks inside a loop is not reported, releaser or not.
+*   A marker with no colon is not read.
+
 ## Limits described with their analyzers
 
 *   Objects under construction: [Limits](construction.md#limits).

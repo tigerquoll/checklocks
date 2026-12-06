@@ -240,6 +240,9 @@ func (pc *passContext) deferRelevant(d *ssa.Defer) (relevant bool) {
 			}
 		case *ssa.MakeClosure:
 			return true
+		case *ssa.Extract:
+			_, _, ok := pc.releaserMaker(fn)
+			return ok
 		case *ssa.Phi:
 			return pc.deferredMakerPhi(d, fn)
 		default:

@@ -269,3 +269,16 @@ func (c *fhMakePtr) Clean()            {}
 type fhNoRun struct{} // +checklocksfail=required key
 
 func (c *fhNoRun) Add(f func()) {}
+
+// GetPtrGuarded returns the guarded object with its lock held, and the release of it.
+//
+// +checklocksacquire:c.Mu
+// +checklocksunlockfunc:unlock
+func GetPtrGuarded(ok bool) (c *PtrGuarded, unlock func()) {
+	if !ok {
+		return nil, nil
+	}
+	c = PtrGuard
+	c.Mu.Lock()
+	return c, c.Mu.Unlock
+}

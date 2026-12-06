@@ -429,6 +429,10 @@ type lockFunctionFacts struct {
 	// false, then the lock must not be held in any mode.
 	ExcludedOnEntry map[string]functionGuardInfo
 
+	// UnlockFunc is the index plus one of the func result that releases the lock the function
+	// acquires; zero if there is none.
+	UnlockFunc int
+
 	// Ignore means this function has local analysis ignores.
 	//
 	// This is not used outside the local package.
@@ -1192,8 +1196,10 @@ func (pc *passContext) functionFacts(d *ast.FuncDecl) {
 		state := pc.pass.ResultOf[buildssa.Analyzer].(*buildssa.SSA)
 		fk.fn = state.Pkg.Prog.FuncValue(funcObj)
 	}
+	var unlockNames []string
 	for _, l := range d.Doc.List {
 		pc.extractAnnotations(l.Text, map[string]func(string){
+			checkLocksUnlockFunc: func(name string) { unlockNames = append(unlockNames, name) },
 			checkLocksIgnore: func(string) {
 				// Note that this applies to all atomic
 				// analysis as well. There is no provided way
@@ -1212,6 +1218,8 @@ func (pc *passContext) functionFacts(d *ast.FuncDecl) {
 			checkLocksExcludesWrite:  func(guardName string) { lff.addExcludes(pc, d, fk, guardName, true /* exclusiveOnly */) },
 		})
 	}
+
+	lff.setUnlockFunc(pc, d, unlockNames)
 
 	// Export the function facts if there is anything to save.
 	if lff.Ignore || len(lff.HeldOnEntry) > 0 || len(lff.HeldOnExit) > 0 || len(lff.ExcludedOnEntry) > 0 {
