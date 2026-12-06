@@ -97,6 +97,12 @@ type passContext struct {
 	// phiOff holds the family roots whose walks solve without func Phi slots, after a give-up with them.
 	phiOff map[*ssa.Function]bool
 
+	// cellOff holds the family roots whose walks solve without func cell slots, after a give-up with them.
+	cellOff map[*ssa.Function]bool
+
+	// cellMakers memoises the literal each func variable qualifies as a cell of, nil when it does not.
+	cellMakers map[*ssa.Alloc]*ssa.MakeClosure
+
 	// phiLiveness memoises phiLive per func Phi.
 	phiLiveness map[*ssa.Phi]map[*ssa.BasicBlock]bool
 

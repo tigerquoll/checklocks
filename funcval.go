@@ -230,12 +230,12 @@ func (pc *passContext) withoutFuncPhis(fn *ssa.Function) {
 	pc.storeScans = nil
 }
 
-// familyFuncPhis reports whether a member of fn's family has a func Phi slot.
+// familyFuncPhis reports whether a member of fn's family has a func Phi or func cell slot.
 func (pc *passContext) familyFuncPhis(fn *ssa.Function) bool {
 	for work := []*ssa.Function{familyRoot(fn)}; len(work) > 0; {
 		f := work[len(work)-1]
 		work = append(work[:len(work)-1], f.AnonFuncs...)
-		if si := pc.relevantSlots(f); si != nil && si.funcPhis {
+		if si := pc.relevantSlots(f); si != nil && (si.funcPhis || pc.cellSlots(si)) {
 			return true
 		}
 	}
@@ -264,9 +264,12 @@ func (pc *passContext) phiRoots(call ssa.CallInstruction, phi *ssa.Phi, args []s
 	aliasArgs()
 }
 
-// phiCall returns the maker the func Phi called by call holds in ls. For a bound maker whose receiver
+// phiCall returns the maker the func Phi or func cell called by call holds in ls. For a bound maker whose receiver
 // holds at the call it also returns the direct call it stands for; where the rule fails it returns neither.
 func (pc *passContext) phiCall(call ssa.CallInstruction, ls *lockState) (*ssa.MakeClosure, *ssa.CallCommon) {
+	if u, ok := call.Common().Value.(*ssa.UnOp); ok {
+		return pc.cellCall(call, u, ls), nil
+	}
 	phi, ok := call.Common().Value.(*ssa.Phi)
 	if !ok {
 		return nil, nil
@@ -820,4 +823,251 @@ func familyWrites(fn *ssa.Function, loads []*ssa.UnOp) bool {
 		return slices.ContainsFunc(g.AnonFuncs, scan)
 	}
 	return scan(top)
+}
+
+// retryFamily readies fn's family for the solve that follows a give-up. A family with func cell slots
+// first loses them and keeps its func Phis; any other loses its func Phis. It reports whether
+// the family still has slots to give up.
+func (pc *passContext) retryFamily(fn *ssa.Function) bool {
+	if !pc.familyCells(fn) {
+		pc.withoutFuncPhis(fn)
+		return false
+	}
+	if pc.cellOff == nil {
+		pc.cellOff = make(map[*ssa.Function]bool)
+	}
+	root := familyRoot(fn)
+	pc.cellOff[root] = true
+	for work := []*ssa.Function{root}; len(work) > 0; {
+		f := work[len(work)-1]
+		work = append(work[:len(work)-1], f.AnonFuncs...)
+		delete(pc.slotInfos, f)
+	}
+	pc.storeScans = nil
+	return pc.familyFuncPhis(fn)
+}
+
+// familyCells reports whether a member of fn's family has a func cell slot.
+func (pc *passContext) familyCells(fn *ssa.Function) bool {
+	for work := []*ssa.Function{familyRoot(fn)}; len(work) > 0; {
+		f := work[len(work)-1]
+		work = append(work[:len(work)-1], f.AnonFuncs...)
+		if si := pc.relevantSlots(f); si != nil && pc.cellSlots(si) {
+			return true
+		}
+	}
+	return false
+}
+
+// cellSlots reports whether si holds a func cell slot.
+func (pc *passContext) cellSlots(si *slotInfo) bool {
+	for slot := range si.slots {
+		if a, ok := slot.(*ssa.Alloc); ok && pc.cellMaker(a) != nil {
+			return true
+		}
+	}
+	return false
+}
+
+// cellAlloc returns the variable v names, following free variables to the variable they capture.
+func cellAlloc(v ssa.Value) *ssa.Alloc {
+	for range 64 {
+		switch x := v.(type) {
+		case *ssa.Alloc:
+			return x
+		case *ssa.FreeVar:
+			g := x.Parent()
+			if g.Parent() == nil {
+				return nil
+			}
+			mc := closureOf(g.Parent(), g)
+			if mc == nil {
+				return nil
+			}
+			v = mc.Bindings[slices.Index(g.FreeVars, x)]
+		default:
+			return nil
+		}
+	}
+	return nil
+}
+
+// isFuncCell reports whether v is the address of a func variable.
+func isFuncCell(v ssa.Value) bool {
+	ptr, ok := v.Type().Underlying().(*types.Pointer)
+	if !ok {
+		return false
+	}
+	_, ok = ptr.Elem().Underlying().(*types.Signature)
+	return ok
+}
+
+// cellMaker returns the literal the func variable a holds when a is a cell: stored once, with a
+// literal that touches a lock, off every cycle, and otherwise only loaded. The literal captures
+// no func variable and no variable written through a free variable, and takes no flag parameter.
+func (pc *passContext) cellMaker(a *ssa.Alloc) *ssa.MakeClosure {
+	if !isFuncCell(a) || pc.cellOff[familyRoot(a.Parent())] {
+		return nil
+	}
+	if mc, ok := pc.cellMakers[a]; ok {
+		return mc
+	}
+	mc := pc.cellVerdict(a)
+	if pc.cellMakers == nil {
+		pc.cellMakers = make(map[*ssa.Alloc]*ssa.MakeClosure)
+	}
+	pc.cellMakers[a] = mc
+	return mc
+}
+
+func (pc *passContext) cellVerdict(a *ssa.Alloc) *ssa.MakeClosure {
+	var st *ssa.Store
+	var rest []ssa.Instruction
+	stores := 0
+	for _, ref := range *a.Referrers() {
+		if s, ok := ref.(*ssa.Store); ok && s.Addr == ssa.Value(a) {
+			st = s
+			stores++
+		} else {
+			rest = append(rest, ref)
+		}
+	}
+	if stores != 1 || !loadsOnly(a, rest) {
+		return nil
+	}
+	mc, ok := st.Val.(*ssa.MakeClosure)
+	if !ok {
+		return nil
+	}
+	lit := mc.Fn.(*ssa.Function)
+	if isBoundMethod(lit) || !pc.literalTouches(lit) || len(pc.flagRoots(lit)) != 0 || slices.ContainsFunc(mc.Bindings, isFuncCell) {
+		return nil
+	}
+	cyclic := pc.cfgOf(a.Parent()).cyclic
+	if cyclic[st.Block()] || cyclic[mc.Block()] || cyclic[a.Block()] {
+		return nil
+	}
+	for _, b := range mc.Bindings {
+		if root := cellAlloc(b); root != nil {
+			b = root
+		}
+		if storedThrough(b) {
+			return nil
+		}
+	}
+	return mc
+}
+
+// storedThrough reports whether a literal stores through a free variable that captures v.
+func storedThrough(v ssa.Value) bool {
+	refs := v.Referrers()
+	if refs == nil {
+		return false
+	}
+	for _, ref := range *refs {
+		mc, ok := ref.(*ssa.MakeClosure)
+		if !ok {
+			continue
+		}
+		for i, b := range mc.Bindings {
+			if b != v {
+				continue
+			}
+			fv := mc.Fn.(*ssa.Function).FreeVars[i]
+			for _, r := range *fv.Referrers() {
+				if st, ok := r.(*ssa.Store); ok && st.Addr == ssa.Value(fv) {
+					return true
+				}
+			}
+			if storedThrough(fv) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// cellLoad returns the variable and literal that the call of the loaded value u resolves to: a call
+// of a cell, and in the cell's own function only after its store.
+func (pc *passContext) cellLoad(call ssa.CallInstruction, u *ssa.UnOp) (*ssa.Alloc, *ssa.MakeClosure) {
+	a := cellAlloc(u.X)
+	if _, ok := call.(*ssa.Call); !ok || u.Op != token.MUL || a == nil {
+		return nil, nil
+	}
+	mc := pc.cellMaker(a)
+	if mc == nil {
+		return nil, nil
+	}
+	if u.Parent() == a.Parent() {
+		for _, ref := range *a.Referrers() {
+			if st, ok := ref.(*ssa.Store); ok && st.Addr == ssa.Value(a) && !precedes(st, u) {
+				return nil, nil
+			}
+		}
+	}
+	return a, mc
+}
+
+// cellRoots visits, for a call of a cell, the cell and what a direct call of its literal visits.
+func (pc *passContext) cellRoots(call ssa.CallInstruction, u *ssa.UnOp, args []ssa.Value, visit, load func(ssa.Value), sub func(*ssa.Function) *slotInfo, aliasArgs func()) {
+	_, mc := pc.cellLoad(call, u)
+	if mc == nil {
+		return
+	}
+	load(u.X)
+	clfn := mc.Fn.(*ssa.Function)
+	visitParamArgs(sub(clfn), clfn, args, visit)
+	aliasArgs()
+}
+
+// makerRoots visits, for the literal a cell holds, what a direct call of it visits of its captures.
+func (pc *passContext) makerRoots(mc *ssa.MakeClosure, visit, load func(ssa.Value), sub func(*ssa.Function) *slotInfo) {
+	held := false
+	for _, ref := range *mc.Referrers() {
+		if st, ok := ref.(*ssa.Store); ok && st.Val == ssa.Value(mc) {
+			a, isAlloc := st.Addr.(*ssa.Alloc)
+			held = held || isAlloc && pc.cellMaker(a) == mc
+		}
+	}
+	if !held {
+		return
+	}
+	clfn := mc.Fn.(*ssa.Function)
+	for i, fv := range clfn.FreeVars {
+		if sub(clfn).loaded[fv] || pc.hasAliasFacts(fv) {
+			load(mc.Bindings[i])
+			visit(mc.Bindings[i])
+		}
+	}
+}
+
+// cellCall returns the literal the call of the loaded value u runs in ls, or nil where the state does
+// not show the cell holding it.
+func (pc *passContext) cellCall(call ssa.CallInstruction, u *ssa.UnOp, ls *lockState) *ssa.MakeClosure {
+	a, mc := pc.cellLoad(call, u)
+	if mc == nil {
+		return nil
+	}
+	v := u.X
+	for range 64 {
+		if v == ssa.Value(a) {
+			break
+		}
+		fv, ok := v.(*ssa.FreeVar)
+		if !ok {
+			return nil
+		}
+		ls.oracle.read(fv)
+		if v, ok = ls.stored[fv]; !ok {
+			return nil
+		}
+	}
+	if v != ssa.Value(a) {
+		return nil
+	}
+	ls.oracle.read(a)
+	if ls.stored[a] != ssa.Value(mc) {
+		return nil
+	}
+	return mc
 }

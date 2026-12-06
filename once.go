@@ -183,16 +183,16 @@ func constBool(v ssa.Value, want bool) bool {
 	return ok && c.Value != nil && c.Value.Kind() == constant.Bool && constant.BoolVal(c.Value) == want
 }
 
-// precedes reports whether st runs before mc on every path to mc.
-func precedes(st *ssa.Store, mc *ssa.MakeClosure) bool {
-	if st.Block() != mc.Block() {
-		return st.Block().Dominates(mc.Block())
+// precedes reports whether st runs before at on every path to at.
+func precedes(st *ssa.Store, at ssa.Instruction) bool {
+	if st.Block() != at.Block() {
+		return st.Block().Dominates(at.Block())
 	}
 	for _, inst := range st.Block().Instrs {
 		switch inst {
 		case ssa.Instruction(st):
 			return true
-		case ssa.Instruction(mc):
+		case at:
 			return false
 		}
 	}

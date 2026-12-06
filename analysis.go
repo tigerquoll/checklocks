@@ -576,7 +576,7 @@ func (pc *passContext) checkCall(site callSite, wc *walkContext, ls *lockState) 
 			pc.checkFreshArgs(wc, site.instr, forced || mlff.Ignore || lff.Ignore)
 		}
 		pc.checkClosure(site, wc, fn, ls)
-	case *ssa.Phi:
+	case *ssa.Phi, *ssa.UnOp:
 		if maker != nil {
 			pc.checkClosure(site, wc, maker, ls)
 		}
@@ -1796,9 +1796,10 @@ retry:
 	}
 
 	if family && (wc.gaveUp || pc.overBudget || fellBack || pc.pflag.gaveUps > mark.gaveUps) {
-		family = false
 		pc.rewindWalk(mark)
-		pc.withoutFuncPhis(fn)
+		if family = pc.retryFamily(fn); family {
+			mark = pc.markWalk()
+		}
 		goto retry
 	}
 

@@ -97,6 +97,9 @@ func (pc *passContext) callRoots(call ssa.CallInstruction, visit, load func(ssa.
 		case *ssa.Phi:
 			pc.phiRoots(call, fn, args, visit, load, sub, aliasArgs)
 			return
+		case *ssa.UnOp:
+			pc.cellRoots(call, fn, args, visit, load, sub, aliasArgs)
+			return
 		default:
 			return
 		}

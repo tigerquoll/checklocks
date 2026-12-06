@@ -160,9 +160,17 @@ is also reported as a mismatched unlock.
 *   A func variable at a loop head, a deferred func variable with a literal operand or in a
     loop, and a func variable with an operand that is not a method value or a literal keep
     today's report.
-*   A function family in which a walk gave up with func variables tracked: that walk and
-    every later walk of the family are solved without them.
+*   A function family in which a walk gave up with func variables tracked: that walk is
+    solved again without func cells and, if it still gives up, without func Phis too; every
+    later walk of the family is solved without what was turned off.
 *   `go u()` through a method value is judged as the wrapper call.
+*   A func variable stored once with a literal and called through another literal is
+    resolved only when the cell has one store, off every loop, that dominates the owner's
+    loads, and no literal writes a variable the stored literal captures, and the literal
+    captures no other func variable. A deferred or `go` call of the cell, a method value
+    in a cell, and a literal with a bool flag parameter keep the earlier reports. A
+    literal that calls a cell stored on only some paths can report incompatible return
+    states, and a write through a pointer to a captured variable is not seen.
 *   The derived-exclusion scan does not see a lock taken through a method value.
 
 ## Limits described with their analyzers

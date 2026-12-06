@@ -178,6 +178,8 @@ func (pc *passContext) prePass(fn *ssa.Function, seed map[*ssa.Global]bool, fam 
 			visit(x.Index)
 		case *ssa.Extract:
 			visit(x.Tuple)
+		case *ssa.MakeClosure:
+			pc.makerRoots(x, visit, load, sub)
 		}
 	}
 

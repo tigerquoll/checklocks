@@ -18,6 +18,7 @@ package test
 
 import (
 	"context"
+	"slices"
 	"sync"
 	"unsafe"
 )
@@ -1837,3 +1838,1565 @@ func fvPhiParamUnlock(x, y *fvSA, c, d bool) { // +checklocksfail=incompatible r
 	x.f++ // +checklocksfail=invalid field access
 	y.f++ // +checklocksfail=invalid field access
 } // +checklocksfail=return with unexpected locks held|return with unexpected locks held
+
+type fvcL1S struct {
+	mu    sync.Mutex
+	clMu  sync.Mutex // +checklocksfail=may require checklocks annotation for mu
+	clseq uint64
+	seq   uint64 // +checklocksfail=may require checklocks annotation for clMu|may require checklocks annotation for mu
+}
+
+func fvcL1Respond() error { return nil }
+
+// Limit: the walk of the literal where it is made reports its unlock.
+func (s *fvcL1S) L1(c bool, n int) (err error) {
+	s.mu.Lock()
+	s.clMu.Lock()
+	old := s.clseq
+	rollback := func() {
+		if c {
+			s.clseq = old
+		}
+		s.clMu.Unlock() // +checklocksfail=already unlocked or locked differently
+	}
+	onErr := func() error {
+		rollback()
+		s.mu.Unlock()
+		return fvcL1Respond()
+	}
+	for i := 0; i < n; i++ {
+		if s.seq == 1 {
+			rollback()
+			s.mu.Unlock()
+			return fvcL1Respond()
+		}
+		if s.seq == 2 {
+			return onErr()
+		}
+	}
+	s.clMu.Unlock()
+	s.mu.Unlock()
+	return nil
+}
+
+func (s *fvcL1S) L1twin(c bool, n int) (err error) {
+	s.mu.Lock()
+	s.clMu.Lock()
+	old := s.clseq
+	rollback := func() {
+		if c {
+			s.clseq = old
+		}
+		s.clMu.Unlock()
+	}
+	for i := 0; i < n; i++ {
+		if s.seq == 1 {
+			rollback()
+			s.mu.Unlock()
+			return fvcL1Respond()
+		}
+		if s.seq == 2 {
+			rollback()
+			s.mu.Unlock()
+			return fvcL1Respond()
+		}
+	}
+	s.clMu.Unlock()
+	s.mu.Unlock()
+	return nil
+}
+
+func (s *fvcL1S) L1twin2(c bool, n int) (err error) {
+	s.mu.Lock()
+	s.clMu.Lock()
+	old := s.clseq
+	onErr := func() error {
+		if c {
+			s.clseq = old
+		}
+		s.clMu.Unlock()
+		s.mu.Unlock()
+		return fvcL1Respond()
+	}
+	for i := 0; i < n; i++ {
+		if s.seq == 1 {
+			if c {
+				s.clseq = old
+			}
+			s.clMu.Unlock()
+			s.mu.Unlock()
+			return fvcL1Respond()
+		}
+		if s.seq == 2 {
+			return onErr()
+		}
+	}
+	s.clMu.Unlock()
+	s.mu.Unlock()
+	return nil
+}
+
+type fvcNegT struct {
+	mu sync.Mutex
+	x  int
+}
+
+func fvcNegSink(func())         {}
+func fvcNegClobber(p *func())   { *p = func() {} }
+func fvcNegClobber2(p **func()) {}
+
+func fvcNegN1(t *fvcNegT) {
+	t.mu.Lock()
+	f := func() { t.mu.Unlock() } // +checklocksfail=already unlocked or locked differently
+	fvcNegSink(func() { f() })
+	fvcNegClobber(&f)
+	f()
+} // +checklocksfail=return with unexpected locks held
+
+func fvcNegN2(t *fvcNegT) {
+	t.mu.Lock()
+	f := func() { t.mu.Unlock() } // +checklocksfail=already unlocked or locked differently
+	g := func() { fvcNegClobber(&f) }
+	g()
+	f()
+} // +checklocksfail=return with unexpected locks held
+
+func fvcNegN3(t *fvcNegT) {
+	t.mu.Lock()
+	f := func() {}
+	fvcNegSink(func() { f() })
+	g := f
+	f = func() { t.mu.Unlock() } // +checklocksfail=already unlocked or locked differently
+	g()
+} // +checklocksfail=return with unexpected locks held
+
+func fvcNegN3b(t *fvcNegT) {
+	t.mu.Lock()
+	var f func()
+	fvcNegSink(func() { f() })
+	g := f
+	f = func() { t.mu.Unlock() } // +checklocksfail=already unlocked or locked differently
+	g()
+} // +checklocksfail=return with unexpected locks held
+
+func fvcNegN3c(t *fvcNegT, c bool) {
+	t.mu.Lock()
+	var f func()
+	h := func() { // +checklocksfail=incompatible return states
+		if f != nil {
+			f()
+		}
+	}
+	h()
+	if c {
+		f = func() { t.mu.Unlock() } // +checklocksfail=already unlocked or locked differently
+	}
+	h()
+} // +checklocksfail=return with unexpected locks held
+
+func fvcNegN4(t *fvcNegT, c bool) {
+	t.mu.Lock()
+	f := func() { t.mu.Unlock() } // +checklocksfail=already unlocked or locked differently
+	fvcNegSink(func() { f() })
+	if c {
+		f = func() {}
+	}
+	f()
+} // +checklocksfail=return with unexpected locks held
+
+func fvcNegN5(t *fvcNegT) {
+	t.mu.Lock()
+	f := func() { t.mu.Unlock() } // +checklocksfail=already unlocked or locked differently
+	fvcNegSink(func() { f() })
+	defer f()
+} // +checklocksfail=return with unexpected locks held
+
+func fvcNegN5twin(t *fvcNegT) {
+	t.mu.Lock()
+	f := func() { t.mu.Unlock() }
+	defer f()
+}
+
+func fvcNegN6(t *fvcNegT) {
+	t.mu.Lock()
+	f := func() { t.mu.Unlock() } // +checklocksfail=already unlocked or locked differently
+	fvcNegSink(func() { f() })
+	defer f()
+	f = func() {}
+} // +checklocksfail=return with unexpected locks held
+
+func fvcNegN7(t *fvcNegT, n int) {
+	t.mu.Lock()
+	var walk func(int)
+	walk = func(k int) {
+		if k > 0 {
+			walk(k - 1)
+			return
+		}
+		t.mu.Unlock() // +checklocksfail=already unlocked or locked differently
+	}
+	walk(n)
+} // +checklocksfail=return with unexpected locks held
+
+func fvcNegN8(t *fvcNegT, n int) {
+	t.mu.Lock()
+	var a, b func(int)
+	a = func(k int) {
+		if k > 0 {
+			b(k - 1)
+			return
+		}
+		t.mu.Unlock() // +checklocksfail=already unlocked or locked differently
+	}
+	b = func(k int) { a(k) }
+	a(n)
+} // +checklocksfail=return with unexpected locks held
+
+func fvcNegN9(t *fvcNegT) {
+	t.mu.Lock()
+	f := func() { t.mu.Unlock() } // +checklocksfail=already unlocked or locked differently
+	g := func() { f = func() {} }
+	g()
+	f()
+} // +checklocksfail=return with unexpected locks held
+
+func fvcNegN10(t *fvcNegT, n int) { // +checklocksfail=incompatible return states
+	for i := 0; i < n; i++ {
+		t.mu.Lock() // +checklocksfail=already locked
+		var f func()
+		if i > 2 {
+			f = func() { t.mu.Unlock() } // +checklocksfail=already unlocked or locked differently
+		}
+		fvcNegSink(func() { f() })
+		if f != nil {
+			f()
+		}
+	}
+} // +checklocksfail=return with unexpected locks held
+
+func fvcNegN11(t *fvcNegT, n int) {
+	f := func() { t.mu.Unlock() } // +checklocksfail=already unlocked or locked differently
+	fvcNegSink(func() { f() })
+	for i := 0; i < n; i++ {
+		t.mu.Lock()
+		f()
+	}
+}
+
+func fvcNegN11dbl(t *fvcNegT) {
+	f := func() { t.mu.Unlock() } // +checklocksfail=already unlocked or locked differently|already unlocked or locked differently
+	g := func() { f() }
+	t.mu.Lock()
+	g()
+	f()
+}
+
+func fvcNegN11dbltwin(t *fvcNegT) {
+	t.mu.Lock()
+	func() { t.mu.Unlock() }()
+	t.mu.Unlock() // +checklocksfail=already unlocked or locked differently
+}
+
+func fvcNegN12(t *fvcNegT) {
+	t.mu.Lock()
+	f := func() { t.mu.Unlock() } // +checklocksfail=already unlocked or locked differently
+	fvcNegSink(func() { f() })
+	go f()
+	t.mu.Unlock()
+}
+
+type fvcNegS struct {
+	mu   sync.Mutex
+	clMu sync.Mutex
+}
+
+func fvcNegN13(s *fvcNegS, c bool) {
+	m := &s.clMu
+	if c {
+		m = &s.mu
+	}
+	fvcNegSink(func() { _ = m })
+	m.Lock()
+	rollback := func() { m.Unlock() } // +checklocksfail=already unlocked or locked differently
+	onErr := func() { rollback() }
+	onErr()
+}
+
+func fvcNegN14(t *fvcNegT) {
+	t.mu.Lock()
+	f := func() { t.mu.Unlock() } // +checklocksfail=already unlocked or locked differently
+	fvcNegSink(func() { f() })
+	f()
+}
+
+func fvcNegN15(t *fvcNegT, c bool) { // +checklocksfail=incompatible return states
+	var f func()
+	if c {
+		t.mu.Lock()
+		f = func() { t.mu.Unlock() } // +checklocksfail=already unlocked or locked differently
+	}
+	fvcNegSink(func() { f() })
+	if f != nil {
+		f()
+	}
+} // +checklocksfail=return with unexpected locks held
+
+func fvcNegN13b(s *fvcNegS, c bool) {
+	s.clMu.Lock()
+	s.mu.Lock()
+	var m *sync.Mutex
+	if c {
+		m = &s.clMu
+	} else {
+		m = &s.mu
+	}
+	rollback := func() { m.Unlock() } // +checklocksfail=incompatible return states|already unlocked or locked differently
+	onErr := func() { rollback() }    // +checklocksfail=incompatible return states
+	onErr()
+	if c {
+		s.mu.Unlock()
+	} else {
+		s.clMu.Unlock()
+	}
+}
+
+type fvcTwinT struct {
+	mu sync.Mutex
+	x  int
+}
+
+func fvcTwinSink(func()) {}
+
+func fvcTwinN3c(t *fvcTwinT, c bool) {
+	t.mu.Lock()
+	var f func()
+	h := func() { // +checklocksfail=incompatible return states
+		if f != nil {
+			t.mu.Unlock()
+		}
+	}
+	h()
+	if c {
+		f = func() {}
+	}
+	h()
+} // +checklocksfail=return with unexpected locks held
+
+func fvcTwinN11(t *fvcTwinT, n int) {
+	for i := 0; i < n; i++ {
+		t.mu.Lock()
+		func() { t.mu.Unlock() }()
+	}
+}
+
+type fvcTwinS struct {
+	mu   sync.Mutex
+	clMu sync.Mutex
+}
+
+func fvcTwinN13(s *fvcTwinS, c bool) {
+	m := &s.clMu
+	if c {
+		m = &s.mu
+	}
+	fvcTwinSink(func() { _ = m })
+	m.Lock()
+	onErr := func() { m.Unlock() }
+	onErr()
+}
+
+func fvcTwinN14(t *fvcTwinT) {
+	t.mu.Lock()
+	func() { t.mu.Unlock() }()
+}
+
+func fvcTwinN13b(s *fvcTwinS, c bool) {
+	s.clMu.Lock()
+	s.mu.Lock()
+	var m *sync.Mutex
+	if c {
+		m = &s.clMu
+	} else {
+		m = &s.mu
+	}
+	onErr := func() { m.Unlock() } // +checklocksfail=incompatible return states
+	onErr()
+	if c {
+		s.mu.Unlock()
+	} else {
+		s.clMu.Unlock()
+	}
+}
+
+func fvcTwinN13c(s *fvcTwinS, c bool) {
+	s.clMu.Lock()
+	s.mu.Lock()
+	var m *sync.Mutex
+	if c {
+		m = &s.clMu
+	} else {
+		m = &s.mu
+	}
+	rollback := func() { m.Unlock() } // +checklocksfail=incompatible return states
+	rollback()
+	if c {
+		s.mu.Unlock()
+	} else {
+		s.clMu.Unlock()
+	}
+}
+
+type fvcRetryT struct {
+	a1, a2, a3, a4, a5, a6 sync.Mutex
+}
+
+var fvcRetryGm sync.Mutex
+
+func fvcRetryR1(t *fvcRetryT, c []bool, n int) {
+	fvcRetryGm.Lock()
+	rel := func() { _ = t; fvcRetryGm.Unlock() } // +checklocksfail=already unlocked or locked differently
+	a := func() { rel() }
+	b := func() {
+		if c[9] {
+			fvcRetryGm.Lock() // +checklocksfail=already locked
+		}
+		if c[0] {
+			t.a1.Lock()
+		}
+		if c[1] {
+			t.a2.Lock()
+		}
+		if c[2] {
+			t.a3.Lock()
+		}
+		if c[3] {
+			t.a4.Lock()
+		}
+		if c[4] {
+			t.a5.Lock()
+		}
+		if c[5] {
+			t.a6.Lock()
+		}
+		for n > 0 {
+			n--
+		}
+		panic("done")
+	}
+	a()
+	b()
+} // +checklocksfail=return with unexpected locks held
+
+func fvcRetryR2(t *fvcRetryT) {
+	fvcRetryGm.Lock()
+	rel := func() { _ = t; fvcRetryGm.Unlock() } // +checklocksfail=already unlocked or locked differently
+	a := func() { rel() }
+	b := func() { fvcRetryGm.Unlock() } // +checklocksfail=already unlocked or locked differently
+	a()
+	b()
+}
+
+type fvcSibT struct{ mu sync.Mutex }
+
+func fvcSibS1(a, b *fvcSibT) {
+	p := a
+	a.mu.Lock()
+	rel := func() { p.mu.Unlock() } // +checklocksfail=already unlocked or locked differently
+	set := func() { p = b }
+	call := func() { rel() }
+	set()
+	b.mu.Lock()
+	call()
+	a.mu.Unlock()
+} // +checklocksfail=return with unexpected locks held
+
+func fvcSibS1twin(a, b *fvcSibT) {
+	p := a
+	a.mu.Lock()
+	set := func() { p = b }
+	call := func() { p.mu.Unlock() }
+	set()
+	b.mu.Lock()
+	call()
+	a.mu.Unlock() // +checklocksfail=already unlocked or locked differently
+} // +checklocksfail=return with unexpected locks held
+
+func fvcSibS2(ts []*fvcSibT) {
+	var p *fvcSibT
+	rel := func() { p.mu.Unlock() } // +checklocksfail=already unlocked or locked differently
+	h := func() { rel() }
+	for _, t := range ts {
+		p = t
+		t.mu.Lock()
+		h()
+	}
+}
+
+func fvcSibS2twin(ts []*fvcSibT) {
+	var p *fvcSibT
+	h := func() { p.mu.Unlock() }
+	for _, t := range ts {
+		p = t
+		t.mu.Lock()
+		h()
+	}
+}
+
+type fvcGwC struct{ mu sync.Mutex }
+
+func (c *fvcGwC) enqueue() {}
+func fvcGwStart(f func())  { go f() }
+
+func (c *fvcGwC) G1() {
+	sendCmd := func(cmd byte, useLock bool) {
+		if useLock {
+			c.mu.Lock()
+		}
+		c.enqueue()
+		if useLock {
+			c.mu.Unlock()
+		}
+	}
+	sendCmd(1, false)
+	fvcGwStart(func() {
+		sendCmd(2, true)
+	})
+}
+
+func (c *fvcGwC) G1twin() {
+	sendCmd := func(cmd byte, useLock bool) { // +checklocksfail=incompatible return states
+		if useLock {
+			c.mu.Lock()
+		}
+		c.enqueue()
+		if useLock {
+			c.mu.Unlock() // +checklocksfail=already unlocked or locked differently
+		}
+	} // +checklocksfail=return with unexpected locks held
+	sendCmd(1, false)
+}
+
+type fvcPpT struct {
+	mu sync.Mutex
+	f  int
+}
+
+func fvcPpPP1(a *fvcPpT) {
+	a.mu.Lock()
+	p := a
+	func() {
+		rel := func() { p.mu.Unlock() } // +checklocksfail=already unlocked or locked differently
+		h := func() { rel() }
+		for i := 0; i < 2; i++ {
+			t := *(*fvcPpT)(p)
+			p = &t
+			h()
+		}
+	}()
+} // +checklocksfail=return with unexpected locks held
+
+func fvcPpPP1twin(a *fvcPpT) {
+	a.mu.Lock()
+	p := a
+	func() {
+		h := func() { p.mu.Unlock() } // +checklocksfail=already unlocked or locked differently
+		for i := 0; i < 2; i++ {
+			t := *(*fvcPpT)(p)
+			p = &t
+			h()
+		}
+	}()
+} // +checklocksfail=return with unexpected locks held
+
+type fvcDlT struct{ mu sync.Mutex }
+
+// Limit: a literal that calls a cell stored on only some paths reports incompatible return states.
+func fvcDlD1(t *fvcDlT) {
+	var f func()
+	defer func() { // +checklocksfail=incompatible return states
+		if f != nil {
+			f()
+		}
+	}()
+	t.mu.Lock()
+	f = func() { t.mu.Unlock() } // +checklocksfail=already unlocked or locked differently
+} // +checklocksfail=return with unexpected locks held
+
+func fvcDlD1twin(t *fvcDlT) {
+	var set bool
+	defer func() { // +checklocksfail=incompatible return states
+		if set {
+			t.mu.Unlock()
+		}
+	}()
+	t.mu.Lock()
+	set = true
+} // +checklocksfail=return with unexpected locks held
+
+func fvcDlD2(t *fvcDlT) {
+	t.mu.Lock()
+	rel := func() { t.mu.Unlock() } // +checklocksfail=already unlocked or locked differently
+	defer func() { rel() }()
+}
+
+func fvcDlD2twin(t *fvcDlT) {
+	t.mu.Lock()
+	defer func() { func() { t.mu.Unlock() }() }()
+}
+
+func fvcDlD3(t *fvcDlT) {
+	t.mu.Lock()
+	rel := func() { t.mu.Unlock() } // +checklocksfail=already unlocked or locked differently|already unlocked or locked differently
+	defer func() { rel() }()
+	rel()
+}
+
+func fvcDlD3twin(t *fvcDlT) {
+	t.mu.Lock()
+	defer func() { t.mu.Unlock() }() // +checklocksfail=already unlocked or locked differently
+	t.mu.Unlock()
+}
+
+type fvcRkT struct{ mu sync.Mutex }
+
+func fvcRkX1(t *fvcRkT) {
+	for i := 0; i < 2; i++ {
+		func() {
+			var rel func()
+			call := func() { // +checklocksfail=incompatible return states
+				if rel != nil {
+					rel()
+				}
+			}
+			call()
+			t.mu.Lock()
+			rel = func() { t.mu.Unlock() } // +checklocksfail=already unlocked or locked differently
+			call()
+		}() // +checklocksfail=return with unexpected locks held
+	}
+}
+
+func fvcRkX1b(t *fvcRkT) {
+	var rel func()
+	call := func() { // +checklocksfail=incompatible return states
+		if rel != nil {
+			rel()
+		}
+	}
+	call()
+	t.mu.Lock()
+	rel = func() { t.mu.Unlock() } // +checklocksfail=already unlocked or locked differently
+	call()
+} // +checklocksfail=return with unexpected locks held
+
+func fvcRkX2(t *fvcRkT) {
+	t.mu.Lock()
+	rel := func() { t.mu.Unlock() } // +checklocksfail=already unlocked or locked differently
+	func() { func() { rel() }() }()
+}
+
+func fvcRkX2twin(t *fvcRkT) {
+	t.mu.Lock()
+	func() { func() { func() { t.mu.Unlock() }() }() }()
+}
+
+func fvcRkX3(t *fvcRkT, xs []int) { // +checklocksfail=incompatible return states
+	t.mu.Lock()
+	rel := func() { t.mu.Unlock() } // +checklocksfail=already unlocked or locked differently
+	for range slices.Values(xs) {
+		rel()
+		return // +checklocksfail=return with unexpected locks held
+	}
+	rel()
+}
+
+func fvcRkX3twin(t *fvcRkT, xs []int) { // +checklocksfail=incompatible return states
+	t.mu.Lock()
+	for range slices.Values(xs) {
+		t.mu.Unlock()
+		return // +checklocksfail=return with unexpected locks held
+	}
+	t.mu.Unlock()
+}
+
+type fvcRk2T struct{ mu sync.Mutex }
+
+func fvcRk2X4(t *fvcRk2T) {
+	for i := 0; i < 2; i++ {
+		func() {
+			var rel func()
+			call := func() {
+				if rel != nil {
+					rel()
+				}
+			}
+			call()
+			t.mu.Lock()
+			rel = func() { t.mu.Unlock() } // +checklocksfail=already unlocked or locked differently
+			rel()
+		}()
+	}
+}
+
+func fvcRk2X5(t *fvcRk2T) {
+	g := func() {
+		var rel func()
+		call := func() {
+			if rel != nil {
+				rel()
+			}
+		}
+		call()
+		t.mu.Lock()
+		rel = func() { t.mu.Unlock() } // +checklocksfail=already unlocked or locked differently
+		rel()
+	}
+	g()
+	g()
+}
+
+type fvcStT struct{ mu sync.Mutex }
+
+func fvcStS5(a, b *fvcStT) {
+	p := a
+	rel := func() { p.mu.Unlock() } // +checklocksfail=already unlocked or locked differently
+	h := func() {
+		p = b
+		rel()
+	}
+	a.mu.Lock()
+	h()
+} // +checklocksfail=return with unexpected locks held
+
+func fvcStS5twin(a, b *fvcStT) {
+	p := a
+	h := func() {
+		p = b
+		func() { p.mu.Unlock() }() // +checklocksfail=already unlocked or locked differently
+	}
+	a.mu.Lock()
+	h()
+} // +checklocksfail=return with unexpected locks held
+
+func fvcStS6(a, b *fvcStT) {
+	p := a
+	rel := func() { p.mu.Unlock() } // +checklocksfail=already unlocked or locked differently
+	h := func() {
+		p = b
+		rel()
+	}
+	a.mu.Lock()
+	b.mu.Lock()
+	h()
+	a.mu.Unlock()
+} // +checklocksfail=return with unexpected locks held
+
+func fvcStS6twin(a, b *fvcStT) {
+	p := a
+	h := func() {
+		p = b
+		func() { p.mu.Unlock() }()
+	}
+	a.mu.Lock()
+	b.mu.Lock()
+	h()
+	a.mu.Unlock()
+} // +checklocksfail=return with unexpected locks held
+
+func fvcStS7(a, b *fvcStT) {
+	p := a
+	rel := func() { p.mu.Unlock() } // +checklocksfail=already unlocked or locked differently|already unlocked or locked differently
+	h := func() { rel() }
+	p = b
+	a.mu.Lock()
+	h()
+} // +checklocksfail=return with unexpected locks held
+
+func fvcStS7twin(a, b *fvcStT) {
+	p := a
+	h := func() { func() { p.mu.Unlock() }() } // +checklocksfail=already unlocked or locked differently
+	p = b
+	a.mu.Lock()
+	h()
+} // +checklocksfail=return with unexpected locks held
+
+func fvcStS8(a, b *fvcStT) {
+	p := a
+	rel := func() { p.mu.Unlock() } // +checklocksfail=already unlocked or locked differently
+	h := func() {
+		_ = p
+		rel()
+	}
+	a.mu.Lock()
+	h()
+}
+
+func fvcStS9(a, b *fvcStT) {
+	p := a
+	rel := func() { p.mu.Unlock() } // +checklocksfail=already unlocked or locked differently
+	h := func() {
+		rel()
+		p = b
+	}
+	a.mu.Lock()
+	h()
+} // +checklocksfail=return with unexpected locks held
+
+func fvcStS10(a, b *fvcStT) {
+	p := a
+	rel := func() { p.mu.Unlock() } // +checklocksfail=already unlocked or locked differently
+	h := func() {
+		p = b
+		rel()
+		a.mu.Lock() // +checklocksfail=already locked
+	}
+	a.mu.Lock()
+	b.mu.Lock()
+	h()
+} // +checklocksfail=return with unexpected locks held
+
+func fvcStS10twin(a, b *fvcStT) {
+	p := a
+	h := func() {
+		p = b
+		func() { p.mu.Unlock() }()
+		a.mu.Lock() // +checklocksfail=already locked
+	}
+	a.mu.Lock()
+	b.mu.Lock()
+	h()
+} // +checklocksfail=return with unexpected locks held
+
+func fvcStS10plain(a, b *fvcStT) {
+	p := a
+	h := func() {
+		p = b
+		p.mu.Unlock() // +checklocksfail=already unlocked or locked differently
+		a.mu.Lock()   // +checklocksfail=already locked
+	}
+	a.mu.Lock()
+	b.mu.Lock()
+	h()
+} // +checklocksfail=return with unexpected locks held
+
+type fvcExT struct{ mu sync.Mutex }
+
+func fvcExSink(any) {}
+
+func fvcExA1(t *fvcExT) {
+	var f func()
+	pf := &f
+	h := func() { f() }
+	t.mu.Lock()
+	*pf = func() { t.mu.Unlock() } // +checklocksfail=already unlocked or locked differently
+	h()
+}
+
+func fvcExA2(t *fvcExT) {
+	var f func()
+	pf := &f
+	set := func() { *pf = func() { t.mu.Unlock() } } // +checklocksfail=already unlocked or locked differently
+	h := func() { f() }
+	t.mu.Lock()
+	set()
+	h()
+} // +checklocksfail=return with unexpected locks held
+
+func fvcExO1(t *fvcExT) func() {
+	var f func()
+	h := func() { f() }
+	t.mu.Lock()
+	f = func() { t.mu.Unlock() } // +checklocksfail=already unlocked or locked differently
+	h()
+	return h
+}
+
+func fvcExO2(t *fvcExT) {
+	var f func()
+	h := func() { f() }
+	go h()
+	t.mu.Lock()
+	f = func() { t.mu.Unlock() } // +checklocksfail=already unlocked or locked differently
+	h()
+}
+
+func fvcExU1(t *fvcExT) {
+	done := false
+	rel := func() {
+		if !done {
+			done = true
+			t.mu.Unlock() // +checklocksfail=already unlocked or locked differently
+		}
+	}
+	h := func() { rel() }
+	t.mu.Lock()
+	h()
+	h()
+} // +checklocksfail=return with unexpected locks held
+
+func fvcExU1twin(t *fvcExT) {
+	done := false
+	h := func() {
+		func() { // +checklocksfail=incompatible return states
+			if !done {
+				done = true
+				t.mu.Unlock()
+			}
+		}()
+	}
+	t.mu.Lock()
+	h()
+	h()
+} // +checklocksfail=return with unexpected locks held
+
+func fvcExU1plain(t *fvcExT) {
+	done := false
+	rel := func() {
+		if !done {
+			done = true
+			t.mu.Unlock()
+		}
+	}
+	t.mu.Lock()
+	rel()
+	rel()
+}
+
+type fvcMgT struct{ mu sync.Mutex }
+
+func fvcMgM1(t *fvcMgT, c bool) {
+	var f func()
+	h := func() { // +checklocksfail=incompatible return states
+		if f != nil {
+			f()
+		}
+	}
+	t.mu.Lock()
+	if c {
+		f = func() { t.mu.Unlock() } // +checklocksfail=already unlocked or locked differently
+	}
+	h()
+} // +checklocksfail=return with unexpected locks held
+
+func fvcMgM2(t *fvcMgT, c bool) {
+	var f func()
+	h := func() { // +checklocksfail=incompatible return states
+		if f != nil {
+			f()
+		}
+	}
+	t.mu.Lock()
+	if c {
+		_ = 0
+	} else {
+		f = func() { t.mu.Unlock() } // +checklocksfail=already unlocked or locked differently
+	}
+	h()
+} // +checklocksfail=return with unexpected locks held
+
+func fvcMgM3(t *fvcMgT, c bool) { // +checklocksfail=incompatible return states
+	var f func()
+	h := func() { f() }
+	t.mu.Lock()
+	if c {
+		f = func() { t.mu.Unlock() } // +checklocksfail=already unlocked or locked differently
+	}
+	h()
+} // +checklocksfail=return with unexpected locks held
+
+func fvcMgM4(t *fvcMgT, c bool) { // +checklocksfail=incompatible return states
+	var f func()
+	h := func() { f() }
+	t.mu.Lock()
+	if !c {
+		_ = 0
+	} else {
+		f = func() { t.mu.Unlock() } // +checklocksfail=already unlocked or locked differently
+	}
+	h()
+} // +checklocksfail=return with unexpected locks held
+
+type fvcReT struct{ mu sync.Mutex }
+
+func fvcReX6(t *fvcReT) {
+	g := func(second bool) {
+		var f func()
+		h := func() { f() }
+		t.mu.Lock()
+		if second {
+			h()
+			t.mu.Unlock() // +lockgapfail=released here and taken again
+			t.mu.Lock()
+		}
+		f = func() { t.mu.Unlock() } // +checklocksfail=already unlocked or locked differently
+		h()
+	}
+	g(false)
+	g(true)
+}
+
+func fvcReX7(t *fvcReT) {
+	g := func(second bool) {
+		var f func()
+		h := func() { f() }
+		t.mu.Lock()
+		if second {
+			h()
+			t.mu.Unlock() // +lockgapfail=released here and taken again
+			t.mu.Lock()
+		}
+		f = func() { t.mu.Unlock() } // +checklocksfail=already unlocked or locked differently
+		h()
+	}
+	defer g(true)
+	defer g(false)
+}
+
+type fvcFamT struct {
+	x                      sync.Mutex
+	a1, a2, a3, a4, a5, a6 sync.Mutex
+}
+
+var fvcFamGm sync.Mutex
+
+func fvcFamF1(t *fvcFamT, c []bool, n int) {
+	f := func() { t.x.Unlock() } // +checklocksfail=already unlocked or locked differently
+	if c[8] {
+		f = func() { _ = c; t.x.Unlock() } // +checklocksfail=already unlocked or locked differently
+	}
+	t.x.Lock()
+	f()
+
+	fvcFamGm.Lock()
+	rel := func() { _ = t; fvcFamGm.Unlock() } // +checklocksfail=already unlocked or locked differently
+	a := func() { rel() }
+	b := func() {
+		if c[9] {
+			fvcFamGm.Lock() // +checklocksfail=already locked
+		}
+		if c[0] {
+			t.a1.Lock()
+		}
+		if c[1] {
+			t.a2.Lock()
+		}
+		if c[2] {
+			t.a3.Lock()
+		}
+		if c[3] {
+			t.a4.Lock()
+		}
+		if c[4] {
+			t.a5.Lock()
+		}
+		if c[5] {
+			t.a6.Lock()
+		}
+		for n > 0 {
+			n--
+		}
+		panic("done")
+	}
+	a()
+	b()
+} // +checklocksfail=return with unexpected locks held
+
+func fvcFamF1phi(t *fvcFamT, c []bool) {
+	f := func() { t.x.Unlock() } // +checklocksfail=already unlocked or locked differently
+	if c[8] {
+		f = func() { _ = c; t.x.Unlock() } // +checklocksfail=already unlocked or locked differently
+	}
+	t.x.Lock()
+	f()
+}
+
+type fvcFstT struct{ mu sync.Mutex }
+
+type fvcFstBox struct{ t *fvcFstT }
+
+func fvcFstS11(a, b *fvcFstT) {
+	var s fvcFstBox
+	s.t = a
+	rel := func() { s.t.mu.Unlock() } // +checklocksfail=already unlocked or locked differently|already unlocked or locked differently
+	h := func() {
+		s.t = b
+		rel()
+		a.mu.Lock() // +checklocksfail=already locked
+	}
+	a.mu.Lock()
+	b.mu.Lock()
+	h()
+} // +checklocksfail=return with unexpected locks held
+
+func fvcFstS11twin(a, b *fvcFstT) {
+	var s fvcFstBox
+	s.t = a
+	h := func() {
+		s.t = b
+		func() { s.t.mu.Unlock() }() // +checklocksfail=already unlocked or locked differently
+		a.mu.Lock()                  // +checklocksfail=already locked
+	}
+	a.mu.Lock()
+	b.mu.Lock()
+	h()
+} // +checklocksfail=return with unexpected locks held
+
+func fvcFstS11plain(a, b *fvcFstT) {
+	var s fvcFstBox
+	s.t = a
+	h := func() {
+		s.t = b
+		s.t.mu.Unlock() // +checklocksfail=already unlocked or locked differently
+		a.mu.Lock()     // +checklocksfail=already locked
+	}
+	a.mu.Lock()
+	b.mu.Lock()
+	h()
+} // +checklocksfail=return with unexpected locks held
+
+func fvcFstS12(a, b *fvcFstT) {
+	var s [1]*fvcFstT
+	s[0] = a
+	rel := func() { s[0].mu.Unlock() } // +checklocksfail=already unlocked or locked differently|already unlocked or locked differently
+	h := func() {
+		s[0] = b
+		rel()
+		a.mu.Lock() // +checklocksfail=already locked
+	}
+	a.mu.Lock()
+	b.mu.Lock()
+	h()
+} // +checklocksfail=return with unexpected locks held
+
+func fvcFstS12twin(a, b *fvcFstT) {
+	var s [1]*fvcFstT
+	s[0] = a
+	h := func() {
+		s[0] = b
+		func() { s[0].mu.Unlock() }() // +checklocksfail=already unlocked or locked differently
+		a.mu.Lock()                   // +checklocksfail=already locked
+	}
+	a.mu.Lock()
+	b.mu.Lock()
+	h()
+} // +checklocksfail=return with unexpected locks held
+
+func fvcFstS12plain(a, b *fvcFstT) {
+	var s [1]*fvcFstT
+	s[0] = a
+	h := func() {
+		s[0] = b
+		s[0].mu.Unlock() // +checklocksfail=already unlocked or locked differently
+		a.mu.Lock()      // +checklocksfail=already locked
+	}
+	a.mu.Lock()
+	b.mu.Lock()
+	h()
+} // +checklocksfail=return with unexpected locks held
+
+func fvcFstS13(a *fvcFstT) {
+	done := false
+	rel := func() {
+		if done {
+			return
+		}
+		done = true
+		a.mu.Unlock() // +checklocksfail=already unlocked or locked differently
+	}
+	h := func() {
+		done = true
+		rel()
+		a.mu.Lock() // +checklocksfail=already locked
+	}
+	a.mu.Lock()
+	h()
+} // +checklocksfail=return with unexpected locks held
+
+func fvcFstS13twin(a *fvcFstT) {
+	done := false
+	h := func() {
+		done = true
+		func() { // +checklocksfail=incompatible return states
+			if done {
+				return
+			}
+			done = true
+			a.mu.Unlock()
+		}()
+		a.mu.Lock() // +checklocksfail=already locked
+	}
+	a.mu.Lock()
+	h()
+} // +checklocksfail=return with unexpected locks held
+
+func fvcFstS13plain(a *fvcFstT) {
+	done := false
+	h := func() {
+		done = true
+		if !done {
+			done = true
+			a.mu.Unlock()
+		}
+		a.mu.Lock() // +checklocksfail=already locked
+	}
+	a.mu.Lock()
+	h()
+} // +checklocksfail=return with unexpected locks held
+
+func fvcFstS13b(a *fvcFstT) {
+	skip := false
+	rel := func() {
+		if !skip {
+			a.mu.Unlock() // +checklocksfail=already unlocked or locked differently
+		}
+	}
+	h := func() {
+		skip = true
+		rel()
+		a.mu.Lock() // +checklocksfail=already locked
+	}
+	a.mu.Lock()
+	h()
+} // +checklocksfail=return with unexpected locks held
+
+func fvcFstS13btwin(a *fvcFstT) {
+	skip := false
+	h := func() {
+		skip = true
+		func() { // +checklocksfail=incompatible return states
+			if !skip {
+				a.mu.Unlock()
+			}
+		}()
+		a.mu.Lock() // +checklocksfail=already locked
+	}
+	a.mu.Lock()
+	h()
+} // +checklocksfail=return with unexpected locks held
+
+func fvcFstS14(a, b *fvcFstT) {
+	p := a
+	rel := func() { p.mu.Unlock() } // +checklocksfail=already unlocked or locked differently
+	k := func() {
+		p = b
+		g := func() {
+			rel()
+			a.mu.Lock() // +checklocksfail=already locked
+		}
+		g()
+	}
+	a.mu.Lock()
+	b.mu.Lock()
+	k()
+} // +checklocksfail=return with unexpected locks held
+
+func fvcFstS14twin(a, b *fvcFstT) {
+	p := a
+	k := func() {
+		p = b
+		g := func() {
+			func() { p.mu.Unlock() }() // +checklocksfail=already unlocked or locked differently
+			a.mu.Lock()                // +checklocksfail=already locked
+		}
+		g()
+	}
+	a.mu.Lock()
+	b.mu.Lock()
+	k()
+} // +checklocksfail=return with unexpected locks held
+
+func fvcFstS15(a, b *fvcFstT) {
+	p := a
+	a.mu.Lock()
+	b.mu.Lock()
+	func() {
+		rel := func() { p.mu.Unlock() } // +checklocksfail=already unlocked or locked differently
+		h := func() {
+			p = b
+			rel()
+			a.mu.Lock() // +checklocksfail=already locked
+		}
+		h()
+	}()
+} // +checklocksfail=return with unexpected locks held
+
+func fvcFstS15twin(a, b *fvcFstT) {
+	p := a
+	a.mu.Lock()
+	b.mu.Lock()
+	func() {
+		h := func() {
+			p = b
+			func() { p.mu.Unlock() }()
+			a.mu.Lock() // +checklocksfail=already locked
+		}
+		h()
+	}()
+} // +checklocksfail=return with unexpected locks held
+
+// Limit: a write through a pointer to a captured variable is not seen, so the true row is lost.
+func fvcFstS16(a, b *fvcFstT) {
+	p := a
+	q := &p
+	rel := func() { p.mu.Unlock() } // +checklocksfail=already unlocked or locked differently
+	h := func() {
+		*q = b
+		rel()
+		a.mu.Lock()
+	}
+	a.mu.Lock()
+	b.mu.Lock()
+	h()
+} // +checklocksfail=return with unexpected locks held
+
+func fvcFstS16twin(a, b *fvcFstT) {
+	p := a
+	q := &p
+	h := func() {
+		*q = b
+		func() { p.mu.Unlock() }()
+		a.mu.Lock()
+	}
+	a.mu.Lock()
+	b.mu.Lock()
+	h()
+} // +checklocksfail=return with unexpected locks held
+
+func fvcFstS16plain(a, b *fvcFstT) {
+	p := a
+	q := &p
+	h := func() {
+		*q = b
+		p.mu.Unlock()
+		a.mu.Lock()
+	}
+	a.mu.Lock()
+	b.mu.Lock()
+	h()
+} // +checklocksfail=return with unexpected locks held
+
+func fvcFstK1(a *fvcFstT) {
+	n := 0
+	rel := func() { _ = n; a.mu.Unlock() } // +checklocksfail=already unlocked or locked differently
+	h := func() {
+		n++
+		rel()
+	}
+	a.mu.Lock()
+	h()
+} // +checklocksfail=return with unexpected locks held
+
+func fvcFstK1twin(a *fvcFstT) {
+	n := 0
+	h := func() {
+		n++
+		func() { _ = n; a.mu.Unlock() }()
+	}
+	a.mu.Lock()
+	h()
+}
+
+type fvcFam2T struct {
+	x                          sync.Mutex
+	a1, a2, a3, a4, a5, a6     sync.Mutex // +checklocksfail=may require checklocks annotation for x|may require checklocks annotation for x|may require checklocks annotation for x|may require checklocks annotation for x|may require checklocks annotation for x|may require checklocks annotation for x
+	p1, p2, p3, p4, p5, p6, p7 sync.Mutex
+}
+
+var fvcFam2Gm sync.Mutex
+
+func fvcFam2F2(t *fvcFam2T, c []bool, n int) {
+	f1 := func() { t.p1.Unlock() } // +checklocksfail=already unlocked or locked differently
+	if c[11] {
+		f1 = func() { _ = c; t.p1.Unlock() } // +checklocksfail=already unlocked or locked differently
+	}
+	if c[21] {
+		t.p1.Lock()
+		f1()
+	}
+	f2 := func() { t.p2.Unlock() } // +checklocksfail=already unlocked or locked differently
+	if c[12] {
+		f2 = func() { _ = c; t.p2.Unlock() } // +checklocksfail=already unlocked or locked differently
+	}
+	if c[22] {
+		t.p2.Lock()
+		f2()
+	}
+	f3 := func() { t.p3.Unlock() } // +checklocksfail=already unlocked or locked differently
+	if c[13] {
+		f3 = func() { _ = c; t.p3.Unlock() } // +checklocksfail=already unlocked or locked differently
+	}
+	if c[23] {
+		t.p3.Lock()
+		f3()
+	}
+	f4 := func() { t.p4.Unlock() } // +checklocksfail=already unlocked or locked differently
+	if c[14] {
+		f4 = func() { _ = c; t.p4.Unlock() } // +checklocksfail=already unlocked or locked differently
+	}
+	if c[24] {
+		t.p4.Lock()
+		f4()
+	}
+	f5 := func() { t.p5.Unlock() } // +checklocksfail=already unlocked or locked differently
+	if c[15] {
+		f5 = func() { _ = c; t.p5.Unlock() } // +checklocksfail=already unlocked or locked differently
+	}
+	if c[25] {
+		t.p5.Lock()
+		f5()
+	}
+	f6 := func() { t.p6.Unlock() } // +checklocksfail=already unlocked or locked differently
+	if c[16] {
+		f6 = func() { _ = c; t.p6.Unlock() } // +checklocksfail=already unlocked or locked differently
+	}
+	if c[26] {
+		t.p6.Lock()
+		f6()
+	}
+	f7 := func() { t.p7.Unlock() } // +checklocksfail=already unlocked or locked differently
+	if c[17] {
+		f7 = func() { _ = c; t.p7.Unlock() } // +checklocksfail=already unlocked or locked differently
+	}
+	if c[27] {
+		t.p7.Lock()
+		f7()
+	}
+	for m := n; m > 0; m-- {
+	}
+	t.x.Lock()
+	t.x.Lock() // +checklocksfail=already locked
+
+	fvcFam2Gm.Lock()
+	rel := func() { _ = t; fvcFam2Gm.Unlock() } // +checklocksfail=already unlocked or locked differently
+	a := func() { rel() }
+	b := func() {
+		if c[9] {
+			fvcFam2Gm.Lock() // +checklocksfail=already locked
+		}
+		if c[0] {
+			t.a1.Lock()
+		}
+		if c[1] {
+			t.a2.Lock()
+		}
+		if c[2] {
+			t.a3.Lock()
+		}
+		if c[3] {
+			t.a4.Lock()
+		}
+		if c[4] {
+			t.a5.Lock()
+		}
+		if c[5] {
+			t.a6.Lock()
+		}
+		for n > 0 {
+			n--
+		}
+		panic("done")
+	}
+	a()
+	b()
+} // +checklocksfail=return with unexpected locks held
+
+func fvcFam2F2phi(t *fvcFam2T, c []bool, n int) {
+	f1 := func() { t.p1.Unlock() } // +checklocksfail=already unlocked or locked differently
+	if c[11] {
+		f1 = func() { _ = c; t.p1.Unlock() } // +checklocksfail=already unlocked or locked differently
+	}
+	if c[21] {
+		t.p1.Lock()
+		f1()
+	}
+	f2 := func() { t.p2.Unlock() } // +checklocksfail=already unlocked or locked differently
+	if c[12] {
+		f2 = func() { _ = c; t.p2.Unlock() } // +checklocksfail=already unlocked or locked differently
+	}
+	if c[22] {
+		t.p2.Lock()
+		f2()
+	}
+	f3 := func() { t.p3.Unlock() } // +checklocksfail=already unlocked or locked differently
+	if c[13] {
+		f3 = func() { _ = c; t.p3.Unlock() } // +checklocksfail=already unlocked or locked differently
+	}
+	if c[23] {
+		t.p3.Lock()
+		f3()
+	}
+	f4 := func() { t.p4.Unlock() } // +checklocksfail=already unlocked or locked differently
+	if c[14] {
+		f4 = func() { _ = c; t.p4.Unlock() } // +checklocksfail=already unlocked or locked differently
+	}
+	if c[24] {
+		t.p4.Lock()
+		f4()
+	}
+	f5 := func() { t.p5.Unlock() } // +checklocksfail=already unlocked or locked differently
+	if c[15] {
+		f5 = func() { _ = c; t.p5.Unlock() } // +checklocksfail=already unlocked or locked differently
+	}
+	if c[25] {
+		t.p5.Lock()
+		f5()
+	}
+	f6 := func() { t.p6.Unlock() } // +checklocksfail=already unlocked or locked differently
+	if c[16] {
+		f6 = func() { _ = c; t.p6.Unlock() } // +checklocksfail=already unlocked or locked differently
+	}
+	if c[26] {
+		t.p6.Lock()
+		f6()
+	}
+	f7 := func() { t.p7.Unlock() } // +checklocksfail=already unlocked or locked differently
+	if c[17] {
+		f7 = func() { _ = c; t.p7.Unlock() } // +checklocksfail=already unlocked or locked differently
+	}
+	if c[27] {
+		t.p7.Lock()
+		f7()
+	}
+	for m := n; m > 0; m-- {
+	}
+	t.x.Lock()
+	t.x.Lock() // +checklocksfail=already locked
+} // +checklocksfail=return with unexpected locks held
+
+func fvcFam2F2cell(t *fvcFam2T, c []bool, n int) {
+	t.x.Lock()
+	t.x.Lock() // +checklocksfail=already locked
+
+	fvcFam2Gm.Lock()
+	rel := func() { _ = t; fvcFam2Gm.Unlock() } // +checklocksfail=already unlocked or locked differently
+	a := func() { rel() }
+	b := func() {
+		if c[9] {
+			fvcFam2Gm.Lock() // +checklocksfail=already locked
+		}
+		if c[0] {
+			t.a1.Lock()
+		}
+		if c[1] {
+			t.a2.Lock()
+		}
+		if c[2] {
+			t.a3.Lock()
+		}
+		if c[3] {
+			t.a4.Lock()
+		}
+		if c[4] {
+			t.a5.Lock()
+		}
+		if c[5] {
+			t.a6.Lock()
+		}
+		for n > 0 {
+			n--
+		}
+		panic("done")
+	}
+	a()
+	b()
+} // +checklocksfail=return with unexpected locks held
