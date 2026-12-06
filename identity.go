@@ -220,6 +220,9 @@ func (pc *passContext) deferRelevant(d *ssa.Defer) (relevant bool) {
 	}()
 
 	common := d.Common()
+	if pc.holderRunDefer(common) {
+		return true
+	}
 	var tf *types.Func
 	args := common.Args
 	if common.Method != nil {

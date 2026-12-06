@@ -172,6 +172,11 @@ is also reported as a mismatched unlock.
     literal that calls a cell stored on only some paths can report incompatible return
     states, and a write through a pointer to a captured variable is not seen.
 *   The derived-exclusion scan does not see a lock taken through a method value.
+*   A holder of a +checklocksfuncs type or a sync.OnceFunc result keeps today's report
+    when it is copied, passed to a call, captured, run by go, or added to in a loop. The
+    func its drop method returns is unknown.
+*   A holder's run method is assumed to run its funcs after its own lock effects; a body that
+    runs them first is not checked.
 
 ## Limits described with their analyzers
 

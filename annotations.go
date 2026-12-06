@@ -29,6 +29,7 @@ const (
 	checkLocksFail           = "// +checklocksfail"
 	checkLocksAlias          = "// +checklocksalias:"
 	checkLocksLockType       = "// +checklockslocktype"
+	checkLocksFuncs          = "// +checklocksfuncs"
 	checkAtomicAnnotation    = "// +checkatomic"
 )
 

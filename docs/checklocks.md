@@ -422,6 +422,42 @@ are not followed after it. Known false negative: a lock released before a
 
 A closure passed to any other function is analyzed holding nothing, as above.
 
+## Funcs collected by a holder
+
+Code often collects cleanup funcs in a holder and runs them later, last first.
+A type declares its roles with a marker in its doc comment:
+
+```go
+// +checklocksfuncs:make=Make,add=Add,run=Clean,drop=Release
+type Cleanup struct{ cleaners []func() }
+```
+
+The keys are `make`, `add`, `run` and `drop`, in any order and each once. `add`
+and `run` are required.
+
+*   `make` is a package function `func(func()) T`.
+*   `add` is a method of `*T` taking one `func()`, with no result.
+*   `run` is a method of `*T` taking nothing, with no result.
+*   `drop` is a method of `*T` taking nothing, with no result or one func result.
+
+Each function is declared in the marker's package, plays one role, and is not
+promoted from an embedded type. A marker that breaks any of these is reported at
+the type and has no effect. A marker on a type alias is reported.
+
+A call of `run` applies the lock effect of each func added so far, last added
+first, and leaves the holder empty. `drop` empties it too. A `run` call
+applies its own annotations first, then runs the funcs. A deferred `run` is
+applied where the function returns. A func the analysis cannot follow has no
+effect, and the others still apply.
+
+A holder is followed only when it is a local variable whose only uses are
+stores, calls of `add`, `run` and `drop`, and a deferred `run`. Each copy of a
+holder value is an independent holder. A holder whose funcs cannot touch a lock
+is not followed.
+
+The result of `sync.OnceFunc` is a holder of one func without a marker: its first
+call runs the func, and later calls do nothing.
+
 ## Locks on asserted values
 
 A callback invoked by a library receives its subject as an interface, inside a

@@ -17,6 +17,7 @@ package checklocks_test
 import (
 	"errors"
 	"fmt"
+	"go/version"
 	"io/fs"
 	"os"
 	"os/exec"
@@ -435,6 +436,77 @@ func TestLockOrderCycle(t *testing.T) {
 				t.Errorf("no cycle report in output:\n%s", out)
 			}
 		})
+	}
+}
+
+// TestFuncsMarkerOnAliasWithoutAliasTypes requires the alias report, and fhD's roles kept,
+// under GODEBUG=gotypesalias=0.
+func TestFuncsMarkerOnAliasWithoutAliasTypes(t *testing.T) {
+	// Go 1.27 removed gotypesalias, and setting it there is fatal.
+	if v, err := exec.Command("go", "env", "GOVERSION").Output(); err != nil || version.Compare(strings.TrimSpace(string(v)), "go1.27") >= 0 {
+		t.Skip("gotypesalias=0 needs Go 1.26 or earlier")
+	}
+	bin := filepath.Join(t.TempDir(), "checklocks")
+	if out, err := exec.Command("go", "build", "-o", bin, "./cmd/checklocks").CombinedOutput(); err != nil {
+		t.Fatalf("building the vettool failed: %v\n%s", err, out)
+	}
+
+	dir := t.TempDir()
+	files := map[string]string{
+		"go.mod": "module fa\n\ngo 1.21\n",
+		"fa.go": `package fa
+
+import "sync"
+
+type S struct {
+	mu sync.Mutex
+}
+
+// +checklocksfuncs:add=Add,run=Clean,drop=Wipe
+type D struct{ fs []func() }
+
+func (d *D) Add(f func()) { d.fs = append(d.fs, f) }
+func (d *D) Clean() {
+	for i := len(d.fs) - 1; i >= 0; i-- {
+		d.fs[i]()
+	}
+}
+func (d *D) Wipe() { d.fs = nil }
+
+// +checklocksfuncs:add=Add,run=Wipe,drop=Clean
+type E = D
+
+func use(s *S) {
+	var d D
+	s.mu.Lock()
+	d.Add(func() { s.mu.Unlock() })
+	d.Clean()
+}
+`,
+	}
+	for name, body := range files {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	t.Setenv("GODEBUG", "gotypesalias=0")
+	cmd := exec.Command("go", "vet", "-vettool="+bin, "./...")
+	cmd.Dir = dir
+	out, _ := cmd.CombinedOutput()
+	found := false
+	for _, line := range strings.Split(strings.TrimSpace(string(out)), "\n") {
+		switch {
+		case strings.HasPrefix(line, "#"):
+		case strings.Contains(line, "fa.go:21:6") && strings.Contains(line, "is only valid on named types"):
+			found = true
+		case strings.Contains(line, "fa.go:26:28") && strings.Contains(line, "already unlocked or locked differently"):
+		default:
+			t.Errorf("unexpected output line: %s", line)
+		}
+	}
+	if !found {
+		t.Errorf("no alias report in output:\n%s", out)
 	}
 }
 

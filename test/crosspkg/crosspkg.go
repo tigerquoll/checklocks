@@ -142,3 +142,130 @@ func (r *RelockGuarded) Relock() {
 	r.Mu.Unlock() // +checklocksfail=already unlocked +lockgapfail=taken again
 	r.Mu.Lock()
 } // +checklocksfail=return with unexpected locks held
+
+// FuncHolder runs the funcs added to it, last first.
+//
+// +checklocksfuncs:make=MakeFuncHolder,add=Add,run=Clean,drop=Release
+type FuncHolder struct {
+	funcs []func()
+}
+
+func MakeFuncHolder(f func()) FuncHolder { return FuncHolder{funcs: []func(){f}} }
+
+func (c *FuncHolder) Add(f func()) { c.funcs = append(c.funcs, f) }
+
+func (c *FuncHolder) Clean() {
+	for i := len(c.funcs) - 1; i >= 0; i-- {
+		c.funcs[i]()
+	}
+	c.funcs = nil
+}
+
+func (c *FuncHolder) Release() func() {
+	old := c.funcs
+	c.funcs = nil
+	return func() {
+		for i := len(old) - 1; i >= 0; i-- {
+			old[i]()
+		}
+	}
+}
+
+// HolderMu is the lock the run methods of FuncHolderNeeds and FuncHolderRel name.
+var HolderMu sync.Mutex
+
+// FuncHolderNeeds has a run method that needs HolderMu.
+//
+// +checklocksfuncs:add=Add,run=Clean
+type FuncHolderNeeds struct {
+	funcs []func()
+}
+
+func (c *FuncHolderNeeds) Add(f func()) { c.funcs = append(c.funcs, f) }
+
+// +checklocks:HolderMu
+func (c *FuncHolderNeeds) Clean() {
+	for i := len(c.funcs) - 1; i >= 0; i-- {
+		c.funcs[i]()
+	}
+	c.funcs = nil
+}
+
+// FuncHolderRel has a run method that releases HolderMu.
+//
+// +checklocksfuncs:add=Add,run=Clean
+type FuncHolderRel struct {
+	funcs []func()
+}
+
+func (c *FuncHolderRel) Add(f func()) { c.funcs = append(c.funcs, f) }
+
+// +checklocksrelease:HolderMu
+func (c *FuncHolderRel) Clean() {
+	for i := len(c.funcs) - 1; i >= 0; i-- {
+		c.funcs[i]()
+	}
+	HolderMu.Unlock()
+}
+
+// BadFuncHolder has a marker that is voided by its value receivers.
+//
+// +checklocksfuncs:add=Add,run=Clean
+type BadFuncHolder struct{ funcs *[]func() } // +checklocksfail=value receiver
+
+func (c BadFuncHolder) Add(f func()) {}
+func (c BadFuncHolder) Clean()       {}
+
+// +checklocksfuncs:add=Add,run=Clean,foo=Clean
+type fhUnknownKey struct{} // +checklocksfail=unknown key
+
+func (c *fhUnknownKey) Add(f func()) {}
+func (c *fhUnknownKey) Clean()       {}
+
+// +checklocksfuncs:add=Add,run=Cleen
+type fhNoFunc struct{} // +checklocksfail=no function
+
+func (c *fhNoFunc) Add(f func()) {}
+func (c *fhNoFunc) Clean()       {}
+
+// +checklocksfuncs:add=Add,run=Clean
+type fhWrongSig struct{} // +checklocksfail=wrong signature
+
+func (c *fhWrongSig) Add(n int) {}
+func (c *fhWrongSig) Clean()    {}
+
+// +checklocksfuncs:add,run=Clean
+type fhNoEquals struct{} // +checklocksfail=has no function name
+
+func (c *fhNoEquals) Add(f func()) {}
+func (c *fhNoEquals) Clean()       {}
+
+// +checklocksfuncs:add=,run=Clean
+type fhEmptyName struct{} // +checklocksfail=has no function name
+
+func (c *fhEmptyName) Add(f func()) {}
+func (c *fhEmptyName) Clean()       {}
+
+// +checklocksfuncs:add=Add,run=Clean,run=Add
+type fhRepeatedKey struct{} // +checklocksfail="run" is used twice
+
+func (c *fhRepeatedKey) Add(f func()) {}
+func (c *fhRepeatedKey) Clean()       {}
+
+// +checklocksfuncs:add=Add,run=Clean,drop=Clean
+type fhRepeatedFunc struct{} // +checklocksfail=function "Clean" is used twice
+
+func (c *fhRepeatedFunc) Add(f func()) {}
+func (c *fhRepeatedFunc) Clean()       {}
+
+// +checklocksfuncs:make=newFhMakePtr,add=Add,run=Clean
+type fhMakePtr struct{} // +checklocksfail=wrong signature
+
+func newFhMakePtr(f func()) *fhMakePtr { return nil }
+func (c *fhMakePtr) Add(f func())      {}
+func (c *fhMakePtr) Clean()            {}
+
+// +checklocksfuncs:add=Add
+type fhNoRun struct{} // +checklocksfail=required key
+
+func (c *fhNoRun) Add(f func()) {}

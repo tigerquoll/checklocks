@@ -481,9 +481,14 @@ func (pc *passContext) checkGlobalAccess(wc *walkContext, inst ssa.Instruction, 
 }
 
 func (pc *passContext) checkCall(site callSite, wc *walkContext, ls *lockState) {
-	pc.recordHeld(site.instr, site.run, wc, ls)
+	if !site.held {
+		pc.recordHeld(site.instr, site.run, wc, ls)
+	}
 	var maker *ssa.MakeClosure
-	if site.instr != nil {
+	if site.instr != nil && !site.held {
+		if !pc.holderLate(site.instr.Common()) {
+			pc.holderCall(site, wc, ls)
+		}
 		site.common = pc.boundCall(site.instr)
 		if site.common == nil {
 			maker, site.common = pc.phiCall(site.instr, ls)
@@ -555,6 +560,9 @@ func (pc *passContext) checkCall(site callSite, wc *walkContext, ls *lockState) 
 			pc.importLockFunctionFacts(tf, &nlff)
 			nlff.Ignore = nlff.Ignore || lff.Ignore // See above.
 			pc.checkFunctionCall(site, wc, tf, &nlff, ls)
+			if site.instr != nil && !site.held && pc.holderLate(site.instr.Common()) {
+				pc.holderCall(site, wc, ls)
+			}
 		} else {
 			// A literal's lock annotations are not checked here: the caller's lock
 			// state is known, so the body is analyzed afresh with that state.
@@ -965,7 +973,7 @@ func (pc *passContext) checkClosure(site callSite, wc *walkContext, fn *ssa.Make
 // defer is pending the literal is walked again with it.
 func (pc *passContext) walkLiteral(site callSite, outer *walkContext, fn *ssa.Function, lff *lockFunctionFacts, ls *lockState, bind func(*lockState)) {
 	if pc.emit == emitReplay {
-		if exit := pc.current.foldOf(site.instr); exit != nil {
+		if exit := pc.current.foldOf(site.instr, site.elem); exit != nil {
 			once, flag, known := pc.onceFlag(fn, ls)
 			ls.foldExit(exit)
 			if once != nil && known && !flag {
@@ -1024,7 +1032,7 @@ func (pc *passContext) walkLiteral(site callSite, outer *walkContext, fn *ssa.Fu
 	pc.joinDefers(wc, recordsAt)
 	if exit != nil {
 		ls.foldExit(exit)
-		pc.current.setFold(site.instr, exit)
+		pc.current.setFold(site.instr, site.elem, exit)
 		if once != nil && known && !flag {
 			ls.store(once.alloc, once.set)
 		}
@@ -1179,22 +1187,27 @@ func retaken(pre, exit *lockState) bool {
 }
 
 // foldOf returns the exit stored for the call, or nil.
-func (r *blockRecord) foldOf(call ssa.CallInstruction) *lockState {
+func (r *blockRecord) foldOf(call ssa.CallInstruction, elem int) *lockState {
 	if r == nil {
 		return nil
 	}
-	return r.folds[call]
+	return r.folds[foldKey{call, elem}]
+}
+
+type foldKey struct {
+	call ssa.CallInstruction
+	elem int
 }
 
 // setFold stores the exit the caller continues with after the call.
-func (r *blockRecord) setFold(call ssa.CallInstruction, exit *lockState) {
+func (r *blockRecord) setFold(call ssa.CallInstruction, elem int, exit *lockState) {
 	if r == nil {
 		return
 	}
 	if r.folds == nil {
-		r.folds = make(map[ssa.CallInstruction]*lockState)
+		r.folds = make(map[foldKey]*lockState)
 	}
-	r.folds[call] = exit
+	r.folds[foldKey{call, elem}] = exit
 }
 
 // isAlloc reports whether v is an allocation made in the function being checked.
@@ -1240,6 +1253,9 @@ type callSite struct {
 
 	// run is the return that runs a deferred call; nil at a panic and elsewhere.
 	run *ssa.RunDefers
+
+	elem int  // holder element index + 1; 0 for any other call
+	held bool // common set by a holder run
 }
 
 // newCallSite returns the site of a call, defer or go statement.
@@ -1339,6 +1355,8 @@ func (pc *passContext) checkInstruction(inst ssa.Instruction, wc *walkContext, l
 
 	// Process the instruction.
 	switch x := inst.(type) {
+	case *ssa.Alloc:
+		pc.holderZero(x, ls)
 	case *ssa.Store:
 		// Record that this value is holding this other value. This is
 		// because at the beginning of each ssa execution, there is a
@@ -1349,6 +1367,7 @@ func (pc *passContext) checkInstruction(inst ssa.Instruction, wc *walkContext, l
 		// Note that this may overwrite an existing value in the lock
 		// state, but this is intentional.
 		ls.store(x.Addr, x.Val)
+		pc.holderStore(x, ls)
 	case *ssa.Field:
 		if !wc.lff.Ignore {
 			pc.checkFieldAccess(wc, x, x.X, x.Field, ls, false)
@@ -1499,7 +1518,7 @@ type blockRecord struct {
 	outs []pairID
 
 	// folds holds, per call of a literal the block makes, the exit its caller continues with.
-	folds map[ssa.CallInstruction]*lockState
+	folds map[foldKey]*lockState
 }
 
 // returnPos is where a report at ret is printed. A fall-off-the-end return has no

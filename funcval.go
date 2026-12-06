@@ -230,12 +230,12 @@ func (pc *passContext) withoutFuncPhis(fn *ssa.Function) {
 	pc.storeScans = nil
 }
 
-// familyFuncPhis reports whether a member of fn's family has a func Phi or func cell slot.
+// familyFuncPhis reports whether a member of fn's family has a func Phi, func cell or holder slot.
 func (pc *passContext) familyFuncPhis(fn *ssa.Function) bool {
 	for work := []*ssa.Function{familyRoot(fn)}; len(work) > 0; {
 		f := work[len(work)-1]
 		work = append(work[:len(work)-1], f.AnonFuncs...)
-		if si := pc.relevantSlots(f); si != nil && (si.funcPhis || pc.cellSlots(si)) {
+		if si := pc.relevantSlots(f); si != nil && (si.funcPhis || si.holders || pc.cellSlots(si)) {
 			return true
 		}
 	}
@@ -825,10 +825,16 @@ func familyWrites(fn *ssa.Function, loads []*ssa.UnOp) bool {
 	return scan(top)
 }
 
-// retryFamily readies fn's family for the solve that follows a give-up. A family with func cell slots
-// first loses them and keeps its func Phis; any other loses its func Phis. It reports whether
-// the family still has slots to give up.
+// retryFamily readies fn's family for the solve that follows a give-up. Each call turns off one
+// kind of slot the family still has: holder slots, then func cells, then func Phis. It reports
+// whether the family still has slots to give up.
 func (pc *passContext) retryFamily(fn *ssa.Function) bool {
+	root := familyRoot(fn)
+	if !pc.holderOff[root] && pc.familyHolders(fn) {
+		pc.dropFamilySlots(root)
+		pc.holderOff[root] = true
+		return pc.familyFuncPhis(fn)
+	}
 	if !pc.familyCells(fn) {
 		pc.withoutFuncPhis(fn)
 		return false
@@ -836,23 +842,51 @@ func (pc *passContext) retryFamily(fn *ssa.Function) bool {
 	if pc.cellOff == nil {
 		pc.cellOff = make(map[*ssa.Function]bool)
 	}
-	root := familyRoot(fn)
+	pc.dropFamilySlots(root)
 	pc.cellOff[root] = true
+	pc.holderOff[root] = true
+	return pc.familyFuncPhis(fn)
+}
+
+// dropFamilySlots forgets the slot tables and holder run defers of root's family, and the scans
+// that read them.
+func (pc *passContext) dropFamilySlots(root *ssa.Function) {
+	if pc.holderOff == nil {
+		pc.holderOff = make(map[*ssa.Function]bool)
+	}
 	for work := []*ssa.Function{root}; len(work) > 0; {
 		f := work[len(work)-1]
 		work = append(work[:len(work)-1], f.AnonFuncs...)
 		delete(pc.slotInfos, f)
+		for _, b := range f.Blocks {
+			for _, in := range b.Instrs {
+				if d, ok := in.(*ssa.Defer); ok && pc.holderRunDefer(d.Common()) {
+					delete(pc.relevantDefers, d)
+				}
+			}
+		}
 	}
 	pc.storeScans = nil
-	return pc.familyFuncPhis(fn)
 }
 
-// familyCells reports whether a member of fn's family has a func cell slot.
+// familyHolders reports whether a member of fn's family has a holder slot.
+func (pc *passContext) familyHolders(fn *ssa.Function) bool {
+	for work := []*ssa.Function{familyRoot(fn)}; len(work) > 0; {
+		f := work[len(work)-1]
+		work = append(work[:len(work)-1], f.AnonFuncs...)
+		if si := pc.relevantSlots(f); si != nil && si.holders {
+			return true
+		}
+	}
+	return false
+}
+
+// familyCells reports whether a member of fn's family has a func cell or holder slot.
 func (pc *passContext) familyCells(fn *ssa.Function) bool {
 	for work := []*ssa.Function{familyRoot(fn)}; len(work) > 0; {
 		f := work[len(work)-1]
 		work = append(work[:len(work)-1], f.AnonFuncs...)
-		if si := pc.relevantSlots(f); si != nil && pc.cellSlots(si) {
+		if si := pc.relevantSlots(f); si != nil && (si.holders || pc.cellSlots(si)) {
 			return true
 		}
 	}

@@ -46,6 +46,7 @@ func (pc *passContext) callRoots(call ssa.CallInstruction, visit, load func(ssa.
 			}
 		}
 	}
+	pc.holderArgRoots(call, visit, load, sub)
 	for _, arg := range args {
 		mc, ok := arg.(*ssa.MakeClosure)
 		if !ok {

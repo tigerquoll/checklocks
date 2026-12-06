@@ -154,6 +154,9 @@ func (pc *passContext) through(block *ssa.BasicBlock, s deferStack) deferStack {
 
 // runsLiteral says d calls a function literal; replay applies the fold stored for it, not a walk of its body.
 func (pc *passContext) runsLiteral(d *ssa.Defer) bool {
+	if pc.holderRunDefer(d.Common()) {
+		return true
+	}
 	switch v := d.Common().Value.(type) {
 	case *ssa.MakeClosure:
 		return pc.boundCall(d) == nil

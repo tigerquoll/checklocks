@@ -39,6 +39,9 @@ type slotInfo struct {
 
 	// funcPhis is set when slots holds a func Phi.
 	funcPhis bool
+
+	// holders is set when slots holds a holder slot.
+	holders bool
 }
 
 // relevantSlots returns the slots of fn whose stored values a lock resolution may load, the flag
@@ -57,6 +60,7 @@ func (pc *passContext) relevantSlots(fn *ssa.Function) *slotInfo {
 	}
 	for _, b := range fn.Blocks {
 		for _, inst := range b.Instrs {
+			pc.holderSlots(inst, si)
 			switch x := inst.(type) {
 			case *ssa.MakeClosure:
 				if o := pc.onceOf(x.Fn.(*ssa.Function)); o != nil && o.mc == x {

@@ -50,6 +50,7 @@ var Analyzer = &analysis.Analyzer{
 		(*lockPrimitiveFacts)(nil),
 		(*lockFunctionFacts)(nil),
 		(*lockTypeFacts)(nil),
+		(*holderFacts)(nil),
 	},
 }
 
@@ -97,11 +98,17 @@ type passContext struct {
 	// phiOff holds the family roots whose walks solve without func Phi slots, after a give-up with them.
 	phiOff map[*ssa.Function]bool
 
-	// cellOff holds the family roots whose walks solve without func cell slots, after a give-up with them.
+	// cellOff holds the family roots whose walks solve without func cells, after a give-up with them.
 	cellOff map[*ssa.Function]bool
+
+	// holderOff holds the family roots whose walks solve without holder slots, after a give-up with them.
+	holderOff map[*ssa.Function]bool
 
 	// cellMakers memoises the literal each func variable qualifies as a cell of, nil when it does not.
 	cellMakers map[*ssa.Alloc]*ssa.MakeClosure
+
+	// holderOwn memoises holderOwned per holder variable and OnceFunc result.
+	holderOwn map[ssa.Value]bool
 
 	// phiLiveness memoises phiLive per func Phi.
 	phiLiveness map[*ssa.Phi]map[*ssa.BasicBlock]bool
@@ -503,6 +510,7 @@ func run(pass *analysis.Pass) (any, error) {
 		}
 		pc.typeAliasFacts(ts, decl)
 		pc.lockPrimitiveTypeFacts(ts, decl)
+		pc.holderTypeFacts(ts, decl)
 	})
 
 	// Check all alignments.
