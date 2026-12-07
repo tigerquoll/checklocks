@@ -19,6 +19,9 @@ their modes and assumed tags, aliases, the defers that matter and the values
 stored in some locals. The marker for a lock a loop dropped is not part of the
 count.
 
+A `TryLock` or `TryRLock` whose result is tested and whose receiver is read
+through a variable counts toward that bound as `Lock` does.
+
 When it gives up, checklocks drops every finding in that function and in the
 closures inside it, so a bug there is not reported. `lockorder` and
 `lockblocking` skip it too, and each prints its own row on the function's line:

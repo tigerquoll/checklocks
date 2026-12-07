@@ -27,6 +27,9 @@ type slotInfo struct {
 	// loaded holds the addresses a lock-relevant resolution in the function's walk may read.
 	loaded map[ssa.Value]bool
 
+	// foldLoaded is loaded solved without the identity-only roots: what the literal fold tests.
+	foldLoaded map[ssa.Value]bool
+
 	// params holds the parameters such a resolution reaches, which an inline caller binds.
 	params map[*ssa.Parameter]bool
 
@@ -94,38 +97,52 @@ func (pc *passContext) slotPass(fn *ssa.Function) *slotInfo {
 		work = append(work[:len(work)-1], f.AnonFuncs...)
 		members = append(members, f)
 	}
-	seed := map[*ssa.Global]bool{}
-	for {
-		fam := map[*ssa.Function]*slotInfo{}
-		for _, m := range members {
-			pc.prePass(m, seed, fam)
-		}
-		n := len(seed)
-		for _, si := range fam {
-			for addr := range si.loaded {
-				if g, ok := addr.(*ssa.Global); ok {
-					seed[g] = true
+	solve := func(identityRoots bool) map[*ssa.Function]*slotInfo {
+		seed := map[*ssa.Global]bool{}
+		for {
+			fam := map[*ssa.Function]*slotInfo{}
+			for _, m := range members {
+				pc.prePass(m, seed, fam, identityRoots)
+			}
+			n := len(seed)
+			for _, si := range fam {
+				for addr := range si.loaded {
+					if g, ok := addr.(*ssa.Global); ok {
+						seed[g] = true
+					}
 				}
 			}
-		}
-		if len(seed) == n {
-			if pc.slotInfos == nil {
-				pc.slotInfos = map[*ssa.Function]*slotInfo{}
+			if len(seed) == n {
+				return fam
 			}
-			maps.Copy(pc.slotInfos, fam)
-			return fam[fn]
 		}
 	}
+	// foldLoaded must not see the identity-only roots, which cross functions through params
+	// and the seed, so it is a solve of its own.
+	fold := solve(false)
+	fam := solve(true)
+	for f, si := range fam {
+		if b := fold[f]; b != nil {
+			si.foldLoaded = b.loaded
+		}
+	}
+	if pc.slotInfos == nil {
+		pc.slotInfos = map[*ssa.Function]*slotInfo{}
+	}
+	maps.Copy(pc.slotInfos, fam)
+	return fam[fn]
 }
 
 // prePass computes the loaded addresses and parameters of fn, loading the seed globals it stores.
-func (pc *passContext) prePass(fn *ssa.Function, seed map[*ssa.Global]bool, fam map[*ssa.Function]*slotInfo) *slotInfo {
+// identityRoots adds the roots that only the lock state's identity reads: the receiver of a
+// tested TryLock and the lock a returned releaser is bound to.
+func (pc *passContext) prePass(fn *ssa.Function, seed map[*ssa.Global]bool, fam map[*ssa.Function]*slotInfo, identityRoots bool) *slotInfo {
 	if si, ok := fam[fn]; ok {
 		return si
 	}
 	si := &slotInfo{loaded: map[ssa.Value]bool{}, params: map[*ssa.Parameter]bool{}}
 	fam[fn] = si
-	sub := func(f *ssa.Function) *slotInfo { return pc.prePass(f, seed, fam) }
+	sub := func(f *ssa.Function) *slotInfo { return pc.prePass(f, seed, fam, identityRoots) }
 
 	stores := map[ssa.Value][]ssa.Value{}
 	si.stores = stores
@@ -194,6 +211,11 @@ func (pc *passContext) prePass(fn *ssa.Function, seed map[*ssa.Global]bool, fam 
 		own = *annotated
 	}
 	for _, b := range fn.Blocks {
+		if identityRoots {
+			if rt, ok := pc.testedAcquire(b); ok && rt.try {
+				visit(rt.recv)
+			}
+		}
 		for _, inst := range b.Instrs {
 			switch x := inst.(type) {
 			case *ssa.Field:
@@ -203,6 +225,13 @@ func (pc *passContext) prePass(fn *ssa.Function, seed map[*ssa.Global]bool, fam 
 			case ssa.CallInstruction:
 				pc.callRoots(x, visit, load, sub)
 			case *ssa.Return:
+				if k := own.UnlockFunc - 1; identityRoots && k >= 0 && k < len(x.Results) {
+					if mc, ok := x.Results[k].(*ssa.MakeClosure); ok && len(mc.Bindings) > 0 {
+						if bf := mc.Fn.(*ssa.Function); isBoundMethod(bf) && lockCall(pc.pass, funcObject(bf)) == opRelease {
+							visit(mc.Bindings[0])
+						}
+					}
+				}
 				for _, g := range own.HeldOnExit {
 					if rg, ok := g.Resolver.(*returnGuard); ok && rg.Index < len(x.Results) {
 						visit(x.Results[rg.Index])

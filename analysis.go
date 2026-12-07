@@ -1104,7 +1104,7 @@ func (pc *passContext) storesTracked(fn, lit *ssa.Function, pre *lockState) bool
 		held = held || !info.assumed
 	}
 	si := pc.slotPass(fn)
-	if !held || si == nil {
+	if !held || si == nil || si.foldLoaded == nil {
 		return held
 	}
 	key := [2]*ssa.Function{fn, lit}
@@ -1115,7 +1115,7 @@ func (pc *passContext) storesTracked(fn, lit *ssa.Function, pre *lockState) bool
 	tracked = func(v ssa.Value) bool {
 		fv, ok := v.(*ssa.FreeVar)
 		if !ok || fv.Parent() == fn {
-			return si.loaded[v]
+			return si.foldLoaded[v]
 		}
 		parent := fv.Parent().Parent()
 		i := slices.Index(fv.Parent().FreeVars, fv)
