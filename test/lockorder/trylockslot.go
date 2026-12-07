@@ -16,7 +16,7 @@ package lockorder
 
 import "sync"
 
-// A tested TryLock through a slot holds each lock the slot may name, whichever the walk meets first.
+// A tested TryLock through a slot holds each lock the slot may name.
 
 func tlSink(p **sync.Mutex) {}
 

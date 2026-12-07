@@ -82,7 +82,8 @@ func (pc *passContext) relevantSlots(fn *ssa.Function) *slotInfo {
 
 // slotPass returns the pre-pass of fn, run over its family (the top-level function enclosing
 // fn and every literal within it) until no member loads a new global, so a global any member
-// loads is a slot of every member that stores it.
+// loads is a slot of every member that stores it. The family is solved twice: slotInfo holds the
+// solve with identity-only roots, and foldLoaded the loaded set of the solve without them.
 func (pc *passContext) slotPass(fn *ssa.Function) *slotInfo {
 	if fn == nil {
 		return nil
