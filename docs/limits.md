@@ -92,6 +92,8 @@ successful TryLock through a field of it, or by passing `&p.f` to an acquirer.
 Only the non-nil branch is walked. A pointer loaded from a field or returned by
 a call decides nothing. So does a lock held by a precondition or a force, or
 acquired by passing the bare pointer.
+In a function literal run in place the test decides nothing: see
+[Function literals walked in place](#function-literals-walked-in-place).
 
 ## Unexported global locks
 
@@ -216,6 +218,30 @@ is also reported as a mismatched unlock.
 *   A deferred unlock is not counted when the loop assigns to an outer variable (`for x = range`).
 *   After the loop, a lock whose deferred unlock was counted in the body is not seen as held in the
     enclosing function, though Go holds it until that function returns.
+
+## Function literals walked in place
+
+A function literal that is called, deferred or run where it is written is checked with the locks held at that
+point, and a loop in it is judged as the same loop in a declared function. What differs is how the literal
+hands its lock state back:
+
+*   A lock the literal takes and still holds when it returns is reported at its return (`return with
+    unexpected locks held`). When the literal is called, the caller continues without that lock, so its
+    accesses under it and its release are reported too. An unannotated declared function does the same, but
+    a declared function can hand the lock over with `+checklocksacquire`
+    ([Function annotations](checklocks.md#function-annotations)) and its callers are then silent; the same
+    annotation on a literal does not carry its lock to the caller.
+*   When the literal's returns hold different locks (`incompatible return states`, at the literal), the
+    caller continues with the locks it held before the call. An access or release after the call that is
+    wrong on only one of those paths is not reported, though the same code written in line is.
+*   A nil test on a pointer the literal captures, or on one passed to it as an argument, decides nothing:
+    both branches are walked, so a branch that cannot run when a lock is held through the pointer is
+    reported. The body of a range-over-func loop is the same. See
+    [Conditional locking](#conditional-locking).
+*   `lockgap` checks a literal as a function of its own, and a lock its function holds by annotation is not
+    its caller's lock there. Releasing that lock in a literal that is called, or in a range-over-func loop
+    body, is not reported as ending the caller's critical section; nor is a release outside the literal
+    that the literal takes back.
 
 ## Locks taken in a loop
 
