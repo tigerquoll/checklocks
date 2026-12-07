@@ -147,6 +147,48 @@ func isNilConst(v ssa.Value) bool {
 	return ok && c.IsNil()
 }
 
+// nonNilSucc walks only the non-nil arm of a nil test on a pointer that a held lock was reached through:
+// reaching it evaluated a field of the pointer, which panics on nil.
+func nonNilSucc(block *ssa.BasicBlock, ls *lockState) *ssa.BasicBlock {
+	if len(block.Succs) != 2 || len(block.Instrs) == 0 {
+		return nil
+	}
+	ifi, ok := block.Instrs[len(block.Instrs)-1].(*ssa.If)
+	if !ok {
+		return nil
+	}
+	b, ok := ifi.Cond.(*ssa.BinOp)
+	if !ok || (b.Op != token.EQL && b.Op != token.NEQ) {
+		return nil
+	}
+	v := b.X
+	switch {
+	case isNilConst(b.Y) && !isNilConst(b.X):
+	case isNilConst(b.X) && !isNilConst(b.Y):
+		v = b.Y
+	default:
+		return nil
+	}
+	if _, ptr := v.Type().Underlying().(*types.Pointer); !ptr {
+		return nil
+	}
+	switch v.(type) {
+	case *ssa.Phi, *ssa.Parameter:
+	default:
+		return nil
+	}
+	for _, info := range ls.lockedMutexes {
+		r := info.path.root
+		if info.derefs && len(info.path.steps) > 0 && r.value == v && (r.kind == pathRootParam || r.kind == pathRootValue) {
+			if b.Op == token.NEQ {
+				return block.Succs[0]
+			}
+			return block.Succs[1]
+		}
+	}
+	return nil
+}
+
 // tryLockName returns the name of the method a recognised TryLock call invokes.
 func tryLockName(common *ssa.CallCommon) string {
 	if common.Method != nil {
@@ -182,6 +224,7 @@ func (pc *passContext) resultEdge(wc *walkContext, block, succ *ssa.BasicBlock, 
 		return s
 	}
 	if path, ok := s.lockField(rv, rt.exclusive); ok {
+		s.setDerefs(path, reachedThrough(rv.value, path.root.value))
 		pc.recordTryGain(wc, rt.call, path)
 	}
 	return s

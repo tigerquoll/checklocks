@@ -265,6 +265,9 @@ func (pc *passContext) pinnedSucc(wc *walkContext, block *ssa.BasicBlock, ls *lo
 	if succ := pc.flagSucc(block); succ != nil {
 		return succ
 	}
+	if succ := nonNilSucc(block, ls); succ != nil {
+		return succ
+	}
 	o := pc.onceOf(wc.fn)
 	if o == nil || block != wc.fn.Blocks[0] || ls.stored[o.fv] != ssa.Value(o.alloc) {
 		return nil

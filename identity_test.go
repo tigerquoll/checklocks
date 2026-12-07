@@ -282,6 +282,13 @@ func TestSameElement(t *testing.T) {
 	a, b := fx.param, fx.global
 	pc := noFactsPC()
 	base := func() *lockState { return held(false, a) }
+	derefs := func() *lockState {
+		ls := base()
+		info := ls.lockedMutexes[a.Key()]
+		info.derefs = true
+		ls.lockedMutexes[a.Key()] = info
+		return ls
+	}
 	if !sameKey(t, pc, nil, "equal", base(), base()) {
 		t.Error("equal states differ")
 	}
@@ -291,6 +298,7 @@ func TestSameElement(t *testing.T) {
 	}{
 		{"held", base(), held(false, b)},
 		{"assumed", base(), held(true, a)},
+		{"derefs", base(), derefs()},
 		{"marker", base(), marked(base(), fx.inside)},
 		{"other marker", marked(base(), fx.inside), marked(base(), fx.before)},
 		{"top", base(), topped(base())},

@@ -39,6 +39,9 @@ type lockInfo struct {
 	// or an ignore inserted it, so a return does not count it as left held.
 	assumed bool
 
+	// derefs marks a lock whose acquisition evaluated a step off the path's root, so the root was not nil.
+	derefs bool
+
 	// path is the lock's name; its key is the key the lock is held under.
 	path lockPath
 }
@@ -275,6 +278,44 @@ func (l *lockState) setAssumed(path lockPath, assumed bool) {
 	l.lockedMutexes[key] = info
 }
 
+// setDerefs records whether a held lock was acquired through a step off its root.
+func (l *lockState) setDerefs(path lockPath, derefs bool) {
+	key := path.Key()
+	info, ok := l.lockedMutexes[key]
+	if !ok || info.derefs == derefs {
+		return
+	}
+	l.modify()
+	info.derefs = derefs
+	parityCheckEntry(key, info)
+	l.lockedMutexes[key] = info
+}
+
+// reachedThrough reports whether v is a field address or load chain of at least one step down from
+// root, a Phi or a parameter, so evaluating v panics on a nil root.
+func reachedThrough(v, root ssa.Value) bool {
+	switch root.(type) {
+	case *ssa.Phi, *ssa.Parameter:
+	default:
+		return false
+	}
+	steps := 0
+	for {
+		switch x := v.(type) {
+		case *ssa.FieldAddr:
+			v = x.X
+		case *ssa.UnOp:
+			if x.Op != token.MUL {
+				return false
+			}
+			v = x.X
+		default:
+			return steps > 0 && v == root
+		}
+		steps++
+	}
+}
+
 // store records an alias.
 func (l *lockState) store(addr ssa.Value, v ssa.Value) {
 	l.modify()
@@ -317,6 +358,7 @@ func (l *lockState) addAlias(left, right resolvedValue) {
 				leftInfo = rightInfo
 			case leftInfo.assumed == rightInfo.assumed:
 				leftInfo.exclusive = leftInfo.exclusive || rightInfo.exclusive
+				leftInfo.derefs = leftInfo.derefs && rightInfo.derefs
 			}
 		}
 		leftInfo.path = rightRoot

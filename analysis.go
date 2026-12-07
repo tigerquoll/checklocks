@@ -787,6 +787,9 @@ func (pc *passContext) postFunctionCallUpdate(site callSite, lff *lockFunctionFa
 		preInfo, preHeld := ls.lockedMutexes[ls.aliasPath(pre).Key()]
 		p, ok := ls.lockField(g.rv, g.exclusive)
 		pc.decide(at, acquire, ok, g.fieldName)
+		if ok {
+			ls.setDerefs(p, reachedThrough(g.rv.value, p.root.value))
+		}
 		if ok || (preHeld && preInfo.assumed) {
 			if i := slices.IndexFunc(lost, func(l lockPath) bool { return l.Key() == p.Key() }); i >= 0 {
 				// Released and taken back by the one call: no change.
@@ -895,6 +898,7 @@ func (pc *passContext) checkFunctionCall(site callSite, wc *walkContext, fn *typ
 			p, ok := ls.lockField(rv, exclusive)
 			pc.decide(at, lockOpLock, ok)
 			if ok {
+				ls.setDerefs(p, reachedThrough(rv.value, p.root.value))
 				pc.recordOpGain(site.instr, p)
 			} else {
 				pc.opFailed = true
@@ -1075,6 +1079,18 @@ func (pc *passContext) litExit(outer *ssa.Function, wc *walkContext, pre *lockSt
 	}
 	if pc.storesTracked(outer, wc.fn, pre) {
 		return nil, "stores"
+	}
+	var cleared []lockPath
+	for key, info := range exit.lockedMutexes {
+		if info.derefs && slices.ContainsFunc(wc.exits[1:], func(e *lockState) bool { return !e.lockedMutexes[key].derefs }) {
+			cleared = append(cleared, info.path)
+		}
+	}
+	if len(cleared) > 0 {
+		exit = exit.fork()
+		for _, p := range cleared {
+			exit.setDerefs(p, false)
+		}
 	}
 	return exit, ""
 }

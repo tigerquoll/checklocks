@@ -28,14 +28,14 @@ import (
 // sameElement reports whether two states are one element of the walk of fn: the solver keys on
 // classKey plus markerKey. A lockState component is identity or payload:
 //
-//	held locks, with mode and assumed tag    identity, classKey
-//	relevant defers, in stack order          identity, classKey
-//	aliases                                  identity, classKey
-//	stored values of fn's relevant slots     identity, classKey
-//	marker or top, with its regions          identity, markerKey
-//	no-op defers                             payload, joined over every arrival by joinDefers
-//	other stored values, bound, used         payload, the first arrival's is kept
-//	substitutions, consts                    payload, the first arrival's is kept
+//	held locks, with mode, assumed and deref tags  identity, classKey
+//	relevant defers, in stack order                identity, classKey
+//	aliases                                        identity, classKey
+//	stored values of fn's relevant slots           identity, classKey
+//	marker or top, with its regions                identity, markerKey
+//	no-op defers                                   payload, joined over every arrival by joinDefers
+//	other stored values, bound, used               payload, the first arrival's is kept
+//	substitutions, consts                          payload, the first arrival's is kept
 //
 // See relevantSlots for the slots. Two answers read an element:
 //
@@ -52,7 +52,7 @@ import (
 // Polarity: a client suppresses or derives only on a definite answer; unknown always reports and never
 // creates a report. Where isHeld is read, unknown reads as not held.
 func (pc *passContext) sameElement(fn *ssa.Function, a, b *lockState) bool {
-	return a.isCompatible(b) && a.markerTop == b.markerTop && maps.Equal(a.topRegions, b.topRegions) && maps.EqualFunc(a.marker, b.marker, func(x, y markedLock) bool { return maps.Equal(x.regions, y.regions) }) && pc.sameRelevantDefers(a, b) && maps.EqualFunc(a.aliases, b.aliases, func(x, y lockPath) bool {
+	return a.isCompatible(b) && maps.EqualFunc(a.lockedMutexes, b.lockedMutexes, func(x, y lockInfo) bool { return x.derefs == y.derefs }) && a.markerTop == b.markerTop && maps.Equal(a.topRegions, b.topRegions) && maps.EqualFunc(a.marker, b.marker, func(x, y markedLock) bool { return maps.Equal(x.regions, y.regions) }) && pc.sameRelevantDefers(a, b) && maps.EqualFunc(a.aliases, b.aliases, func(x, y lockPath) bool {
 		return x.Key() == y.Key()
 	}) && pc.sameRelevantStored(fn, a, b)
 }
@@ -140,7 +140,7 @@ func (pc *passContext) buildClassKey(fn *ssa.Function, s *lockState) string {
 	}
 	locks := make([]string, 0, len(s.lockedMutexes))
 	for k, info := range s.lockedMutexes {
-		locks = append(locks, fmt.Sprintf("%s\x00%t\x00%t", k, info.exclusive, info.assumed))
+		locks = append(locks, fmt.Sprintf("%s\x00%t\x00%t\x00%t", k, info.exclusive, info.assumed, info.derefs))
 	}
 	part(true, locks)
 	var defers []string

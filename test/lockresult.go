@@ -19,6 +19,7 @@ package test
 import (
 	"context"
 	"fmt"
+	"iter"
 	"sync"
 )
 
@@ -478,4 +479,260 @@ type lrLeaseStr struct {
 
 func (l *lrLeaseStr) String() string {
 	return fmt.Sprintf("%d", l.count) // +checklocksfail=invalid field access
+}
+
+// A nil test on a pointer that a held lock was reached through walks only the non-nil arm.
+
+type npT struct {
+	mu sync.Mutex
+	// +checklocks:mu
+	v    int
+	next *npT
+}
+
+type npU struct{ in npT }
+
+type npW struct{ t npT }
+
+func npCond() bool { return false }
+func npWork()      {}
+
+// +checklocksacquire:c.mu
+func npLockMaybe(c *npT) { // +checklocksfail=incompatible return states
+	if c != nil {
+		c.mu.Lock()
+	}
+} // +checklocksfail=lock c.mu
+
+// +checklocksacquire:t.mu
+func npPrep(t *npT) { t.mu.Lock() }
+
+// +checklocksrelease:t.mu
+func npAbort(t *npT) { t.mu.Unlock() }
+
+// +checklocksacquire:u.in.mu
+func npLockDeep(u *npU) { // +checklocksfail=incompatible return states
+	if u != nil {
+		u.in.mu.Lock()
+	}
+} // +checklocksfail=lock u.in.mu
+
+// N1: a direct lock under a nil guard.
+func npN1(c *npT) {
+	if c != nil {
+		c.mu.Lock()
+	}
+	npWork()
+	if c != nil {
+		c.mu.Unlock() // +checklocksfail=already unlocked
+	}
+}
+
+// N4: a bare pointer to an acquirer decides nothing.
+func npN4(c, d *npT) { // +checklocksfail=incompatible return states
+	npLockMaybe(c)
+	if c == nil {
+		d.mu.Unlock() // +checklocksfail=already unlocked
+		return        // +checklocksfail=return with unexpected locks held
+	}
+	c.mu.Unlock()
+}
+
+// N7: the same through a Phi.
+func npN7(a, d *npT) { // +checklocksfail=incompatible return states
+	var c *npT
+	if npCond() {
+		c = a
+	}
+	npLockMaybe(c)
+	if c == nil {
+		d.mu.Unlock() // +checklocksfail=already unlocked
+		return        // +checklocksfail=return with unexpected locks held
+	}
+	c.mu.Unlock()
+}
+
+// N6: &p.f passed to an acquirer.
+func npN6(a, b *npW) {
+	var c *npW
+	if npCond() {
+		c = a
+	} else if npCond() {
+		c = b
+	}
+	if c != nil {
+		npPrep(&c.t)
+	}
+	if npCond() {
+		if c != nil {
+			npAbort(&c.t) // +checklocksfail=attempt to release|must hold
+		}
+		return
+	}
+	if c != nil {
+		npAbort(&c.t) // +checklocksfail=attempt to release|must hold
+	}
+}
+
+// D1: a precondition decides nothing.
+// +checklocks:c.mu
+func npD1(c, d *npT) {
+	if c == nil {
+		d.mu.Unlock() // +checklocksfail=already unlocked
+		return
+	}
+	c.v = 1
+}
+
+// D2: a bare argument with a two-step guard decides nothing.
+func npD2(u *npU, d *npT) { // +checklocksfail=incompatible return states
+	npLockDeep(u)
+	if u == nil {
+		d.mu.Unlock() // +checklocksfail=already unlocked
+		return        // +checklocksfail=return with unexpected locks held
+	}
+	u.in.mu.Unlock()
+}
+
+// D4: a TryLock success.
+func npD4(c *npT) {
+	if !c.mu.TryLock() {
+		return
+	}
+	if c == nil {
+		return
+	}
+	c.mu.Unlock()
+}
+
+// D7: &p.f passed to an acquirer.
+func npD7(a *npW, d *npT) {
+	var c *npW
+	if npCond() {
+		c = a
+	}
+	if c != nil {
+		npPrep(&c.t)
+	}
+	if c == nil {
+		d.mu.Unlock() // +checklocksfail=already unlocked
+		return
+	}
+	c.t.mu.Unlock() // +checklocksfail=already unlocked
+}
+
+// D9: one key held with both bit values at the nil test.
+func npD9(c, d *npT) { // +checklocksfail=incompatible return states
+	if npCond() {
+		c.mu.Lock()
+	} else {
+		npLockMaybe(c)
+	}
+	if c == nil {
+		d.mu.Unlock() // +checklocksfail=already unlocked
+		return        // +checklocksfail=return with unexpected locks held
+	}
+	c.mu.Unlock()
+}
+
+// A: a literal retakes the lock of a bare acquire on one arm.
+func npA(c, d *npT) { // +checklocksfail=incompatible return states
+	npLockMaybe(c)
+	func(x *npT) {
+		if npCond() {
+			x.mu.Unlock() // +lockgapfail=taken again
+			x.mu.Lock()
+		}
+	}(c)
+	if c == nil {
+		d.mu.Unlock() // +checklocksfail=already unlocked
+		return        // +checklocksfail=return with unexpected locks held
+	}
+	c.mu.Unlock()
+}
+
+// A2: the literal retakes through its bound parameter on one arm.
+func npA2(c, d *npT) { // +checklocksfail=incompatible return states
+	c.mu.Lock()
+	func(x *npT) {
+		if npCond() {
+			x.mu.Unlock() // +lockgapfail=taken again
+			x.mu.Lock()
+		}
+	}(c)
+	if c == nil {
+		d.mu.Unlock() // +checklocksfail=already unlocked
+		return        // +checklocksfail=return with unexpected locks held
+	}
+	c.mu.Unlock()
+}
+
+// L: a lock from iteration 0 held at a later iteration's return.
+func npL(a *npT, n int, d *npT) {
+	q := a
+	for i := 0; i < n; i++ {
+		if i == 0 {
+			q.mu.Lock()
+		}
+		if q == nil {
+			d.mu.Unlock() // +checklocksfail=already unlocked
+			return
+		}
+		q = q.next
+	}
+}
+
+// P: an inline literal's bound parameter resolves to the caller's root.
+func npP(c, d *npT) {
+	func(x *npT) { // +checklocksfail=incompatible return states
+		x.mu.Lock()
+		if x == nil {
+			d.mu.Unlock() // +checklocksfail=already unlocked
+			return        // +checklocksfail=return with unexpected locks held
+		}
+		x.mu.Unlock()
+	}(c)
+}
+
+// E2: a cell named after a stale Phi decides nothing.
+func npE2(a *npT, n int, d *npT) { // +checklocksfail=incompatible return states
+	cell := a
+	g := func() *npT { return cell }
+	_ = g
+	q := a
+	for i := 0; i < n; i++ {
+		cell.mu.Lock()
+		if q == nil {
+			d.mu.Unlock() // +checklocksfail=already unlocked|already unlocked
+			return        // +checklocksfail=return with unexpected locks held|return with unexpected locks held
+		}
+		cell.mu.Unlock()
+		cell = q
+		q = q.next
+	}
+}
+
+// G: a reused nil-test bool is decided by the flag walk.
+func npG(c, d *npT) { // +checklocksfail=incompatible return states
+	c.mu.Lock()
+	isNil := c == nil
+	if isNil {
+		d.mu.Unlock() // +checklocksfail=already unlocked
+	}
+	if isNil {
+		return // +checklocksfail=return with unexpected locks held
+	}
+	c.mu.Unlock()
+}
+
+// D: a range-over-func body locking through its own parameter.
+func npD(s iter.Seq[*npT], d *npT) {
+	for c := range s {
+		c.mu.Lock()
+		if c == nil {
+			d.mu.Unlock()
+			return
+		}
+		c.mu.Unlock()
+	}
 }

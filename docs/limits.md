@@ -86,6 +86,10 @@ flag to the method that read-locks is not reported. A method that leaves the
 lock alone under both values of its flag is judged as taking it, so a caller
 holding the lock is reported.
 
+An `if` that tests a pointer against nil directly is decided when a held lock was reached through that pointer, by a lock call through
+it or by passing `&p.f` to an acquirer: only the non-nil branch is walked. A lock held by a precondition or a force,
+or acquired by passing the bare pointer, decides nothing.
+
 ## Unexported global locks
 
 An unexported global lock is enforceable only within the package that declares
@@ -215,8 +219,8 @@ is also reported as a mismatched unlock.
 A lock taken through a value the loop defines (a call result, a range or map value, an element indexed by
 the loop variable, a value of an outer loop) that is still held when that loop goes round again is not
 reported, whether no path releases it or a `continue` or a branch skips the release. Code that locks every
-element, keeps one locked or hands it on has the same shape. Leaving that loop by `break` or `return` while
-holding it is reported, and a lock rooted outside the loop is reported as already locked on the next pass.
+element, keeps one locked or hands it on has the same shape. Leaving that loop by `break` or `return` on the pass that took the lock is reported; a return on a later pass, with
+the lock still held from an earlier one, is not, and a lock rooted outside the loop is reported as already locked on the next pass.
 See [Locks lost in a loop](checklocks.md#locks-lost-in-a-loop).
 
 ## Values that differ by path
