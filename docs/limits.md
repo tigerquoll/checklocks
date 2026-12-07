@@ -236,7 +236,7 @@ back:
     ([Function literals and closures](checklocks.md#function-literals-and-closures)).
 *   When the literal's returns hold different locks (`incompatible return states`, at the literal), the
     caller continues with the locks it held before the call. An access or release after the call is judged
-    against those locks alone, so one that is wrong only on a path where the literal released a lock is not
+    against those locks alone, so one that is wrong only because the literal released a lock is not
     reported, though the same code written in line is.
 *   A nil test on a pointer the literal captures, or on one passed to it as an argument, decides nothing:
     both branches are walked, so a branch that cannot run when a lock is held through the pointer is
