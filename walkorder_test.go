@@ -42,7 +42,7 @@ type orderDiff struct {
 }
 
 // knownOrderDiffs are the differences measured today, each with the orders it occurs in.
-// The keys hold source positions: a line shift in test/loops.go or test/order/order.go means re-measuring them.
+// The keys hold source positions: a line shift in the test, test/order or test/lockorder corpus means re-measuring them.
 var knownOrderDiffs = map[orderDiff][]string{}
 
 // walkLogsOf vets the checklocks case under one order and returns the log lines of each module package
@@ -50,7 +50,7 @@ var knownOrderDiffs = map[orderDiff][]string{}
 func walkLogsOf(t *testing.T, bin, order string) (map[string]map[string]bool, []byte) {
 	t.Helper()
 	dir := t.TempDir()
-	args := []string{"vet", "-vettool=" + bin, "-lockstringer=false", "-checklocks.wrappers=false", "./test", "./test/crosspkg", "./test/order"}
+	args := []string{"vet", "-vettool=" + bin, "-lockstringer=false", "-checklocks.wrappers=false", "./test", "./test/crosspkg", "./test/order", "./test/lockorder"}
 	cmd := exec.Command("go", args...)
 	cmd.Env = append(os.Environ(), "GOCACHE="+t.TempDir(), "CHECKLOCKS_DECISION_LOG="+dir, "CHECKLOCKS_WALK_ORDER="+order)
 	// Reports differ by order, so the exit status says nothing.
@@ -105,9 +105,11 @@ func TestWalkOrder(t *testing.T) {
 	}
 
 	forward, out := walkLogsOf(t, bin, walkOrders[0])
-	if len(forward[testPkg]) == 0 {
-		t.Logf("vet output:\n%s", out)
-		t.Fatalf("the forward log of %s is empty", testPkg)
+	for _, pkg := range []string{testPkg, orderPkg, lockorderPkg} {
+		if len(forward[pkg]) == 0 {
+			t.Logf("vet output:\n%s", out)
+			t.Fatalf("the forward log of %s is empty", pkg)
+		}
 	}
 
 	found := make(map[orderDiff][]string)
