@@ -34,6 +34,9 @@ const recordsModule = "github.com/tigerquoll/checklocks"
 // recordNotWalked is the sites the engine state's dump counts as not walked, per case: lock-primitive bodies.
 var recordNotWalked = map[string]int{"checklocks": 5, "fresh": 9, "lockgap": 2, "lockorder": 6, "locktype": 6}
 
+// recordBlockNotReached is sites in blocks a pin pruned, per case.
+var recordBlockNotReached = map[string]int{"checklocks": 4}
+
 type recordsRun struct {
 	rows []string
 	dump map[string]string
@@ -104,7 +107,7 @@ func TestLockOrderRecords(t *testing.T) {
 					}
 				}
 			}
-			notWalked, gaveUp := map[string]int{}, map[string]int{}
+			notWalked, notReached, gaveUp := map[string]int{}, map[string]int{}, map[string]int{}
 			for name, text := range engine.dump {
 				unit, err := url.PathUnescape(strings.TrimSuffix(strings.TrimSuffix(name, ".summary"), ".blocking"))
 				if err != nil {
@@ -122,6 +125,9 @@ func TestLockOrderRecords(t *testing.T) {
 					if _, err := fmt.Sscanf(line, "# norecord not walked sites=%d", &n); err == nil {
 						notWalked[filepath.Ext(name)] += n
 					}
+					if _, err := fmt.Sscanf(line, "# norecord block not reached sites=%d", &n); err == nil {
+						notReached[filepath.Ext(name)] += n
+					}
 					if rest, ok := strings.CutPrefix(line, "# norecord gave up: "); ok {
 						if _, tail, ok := strings.Cut(rest, " sites="); ok {
 							fmt.Sscanf(tail, "%d", &n)
@@ -136,6 +142,9 @@ func TestLockOrderRecords(t *testing.T) {
 			for _, ext := range []string{".summary", ".blocking"} {
 				if n := notWalked[ext]; n != recordNotWalked[tc.name] {
 					t.Errorf("%s dumps: %d sites not walked, want %d", ext, n, recordNotWalked[tc.name])
+				}
+				if n := notReached[ext]; n != recordBlockNotReached[tc.name] {
+					t.Errorf("%s dumps: %d sites in blocks no walk reached, want %d", ext, n, recordBlockNotReached[tc.name])
 				}
 				// A function the engine gave up in is skipped, so no site in one is left.
 				if n := gaveUp[ext]; n != 0 {

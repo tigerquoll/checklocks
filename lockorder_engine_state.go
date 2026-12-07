@@ -74,15 +74,18 @@ func (r *recordLocks) at(fn *ssa.Function, inst ssa.Instruction) {
 	if c.reason == nil {
 		c.reason = make(map[ssa.Instruction]string)
 	}
-	c.reason[inst] = r.pc.noRecordReason(inst)
+	c.reason[inst] = r.pc.noRecordReason(inst, r.run)
 }
 
-func (pc *lockOrderContext) noRecordReason(inst ssa.Instruction) string {
+func (pc *lockOrderContext) noRecordReason(inst ssa.Instruction, run *ssa.RunDefers) string {
 	view := pc.engineView()
 	if view == nil {
 		return "nil view"
 	}
 	if _, ok := view.heldSet(inst); ok {
+		if _, isDefer := inst.(*ssa.Defer); isDefer && run != nil && !view.blocks[run.Block()] {
+			return "block not reached"
+		}
 		return "return not run"
 	}
 	fn := inst.Parent()

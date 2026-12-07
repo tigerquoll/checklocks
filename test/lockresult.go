@@ -749,3 +749,12 @@ func npB(c, d *npT) {
 	}
 	c.mu.Unlock()
 }
+
+// V: a deferred call run at a pruned return.
+func npVDefer(c *npT) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c == nil {
+		return
+	}
+}
