@@ -42,8 +42,21 @@ type orderDiff struct {
 }
 
 // knownOrderDiffs are the differences measured today, each with the orders it occurs in.
-// The keys hold source positions: a line shift in the test, test/order or test/lockorder corpus means re-measuring them.
+// The keys hold source positions: a line shift in the test, test/crosspkg, test/order or test/lockorder corpus means re-measuring them.
 var knownOrderDiffs = map[orderDiff][]string{}
+
+// vetLines returns the lines of vet output with blank lines dropped. They are sorted because go vet
+// runs packages in parallel, so the order of the packages' blocks varies between runs.
+func vetLines(out []byte) []string {
+	var lines []string
+	for _, l := range strings.Split(string(out), "\n") {
+		if l = strings.TrimRight(l, " \t\r"); l != "" {
+			lines = append(lines, l)
+		}
+	}
+	slices.Sort(lines)
+	return lines
+}
 
 // walkLogsOf vets the checklocks case under one order and returns the log lines of each module package
 // and the output of vet.
@@ -84,7 +97,7 @@ func walkLogsOf(t *testing.T, bin, order string) (map[string]map[string]bool, []
 	return logs, out
 }
 
-// TestWalkOrder compares the decision logs of the module's packages across successor orders.
+// TestWalkOrder compares the decision logs and the vet output of the module's packages across successor orders.
 func TestWalkOrder(t *testing.T) {
 	// The analyzer runs in a subprocess; reading the corpus registers it as an input of this test's cache entry.
 	files := 0
@@ -112,9 +125,14 @@ func TestWalkOrder(t *testing.T) {
 		}
 	}
 
+	forwardOut := vetLines(out)
 	found := make(map[orderDiff][]string)
 	for _, order := range walkOrders[1:] {
 		logs, out := walkLogsOf(t, bin, order)
+		if got := vetLines(out); !slices.Equal(got, forwardOut) {
+			t.Errorf("order %q gives different vet output from SSA order\nSSA order:\n%s\norder %q:\n%s",
+				order, strings.Join(forwardOut, "\n"), order, strings.Join(got, "\n"))
+		}
 		for pkg := range forward {
 			if logs[pkg] == nil {
 				t.Errorf("order %q wrote no log for %s", order, pkg)
