@@ -250,6 +250,18 @@ back:
     its caller's lock there. Releasing that lock in a literal that is called, or in a range-over-func loop
     body, is not reported as ending the caller's critical section; nor is a release outside the literal
     that the literal takes back.
+*   A variable the literal assigns keeps, in the function around the literal, the value it held before the
+    call. After `x := a; func() { x = b }()` that function still reads `x` as `a`: a lock taken, tried
+    or released through `x`, a releaser bound through it, a guarded field reached through it and an
+    argument passed for a lock precondition are all judged as `a`'s. So `a.v` under `x.mu` is not
+    reported and `b.v` under it is; `x.mu.Lock(); b.mu.Lock()` is not reported as a double lock; a lock
+    taken through `x` before the call and released through it after is not reported, though the release
+    is of `b`'s lock; and the reports name `a`'s lock. It makes no difference whether a lock is held at
+    the call. The same holds for a literal nested in the literal, a range-over-func loop body, a
+    package-level variable the literal assigns, and a write through a pointer to the variable, by the
+    literal or by a declared function passed its address. The same assignment written in line is judged
+    by the new value. Code that reaches its locks and guarded fields only through `x`, where `x` held a
+    value before the call, is not affected.
 
 ## Locks taken in a loop
 
