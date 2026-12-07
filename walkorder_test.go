@@ -66,7 +66,7 @@ func walkLogsOf(t *testing.T, bin, order string) (map[string]map[string]bool, []
 	args := []string{"vet", "-vettool=" + bin, "-lockstringer=false", "-checklocks.wrappers=false", "./test", "./test/crosspkg", "./test/order", "./test/lockorder"}
 	cmd := exec.Command("go", args...)
 	cmd.Env = append(os.Environ(), "GOCACHE="+t.TempDir(), "CHECKLOCKS_DECISION_LOG="+dir, "CHECKLOCKS_WALK_ORDER="+order)
-	// Reports differ by order, so the exit status says nothing.
+	// The exit status is not checked: the output, which holds every report and any build error, is compared across orders instead.
 	out, _ := cmd.CombinedOutput()
 
 	files, err := os.ReadDir(dir)
