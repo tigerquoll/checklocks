@@ -1617,7 +1617,7 @@ func (pc *passContext) transferBlock(wc *walkContext, block *ssa.BasicBlock, par
 			}
 			// Check for other locks, but only if the above didn't trip.
 			if !failed {
-				counted := rls.countOnReturn(wc.entryLocks) == len(wc.lff.HeldOnExit)-len(nilRoot)
+				counted := pc.rangeDeferCredit(wc, rls).countOnReturn(wc.entryLocks) == len(wc.lff.HeldOnExit)-len(nilRoot)
 				pc.decide(at, returnCount, counted)
 				if !counted && !wc.lff.Ignore {
 					pc.maybeFailLocks(rls, pos, "return with unexpected locks held (locks: %s)", rls.String())

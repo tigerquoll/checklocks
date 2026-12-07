@@ -14,7 +14,10 @@
 
 package test
 
-import "slices"
+import (
+	"slices"
+	"sync"
+)
 
 func rangeSeq(yield func(int) bool) { yield(1) }
 
@@ -297,4 +300,403 @@ func testRangeFuncReleaseBreak(tc *oneGuardStruct, c bool) {
 		tc.guardedField += v
 	}
 	tc.mu.Unlock()
+}
+
+type rfBox struct {
+	mu sync.Mutex
+	// +checklocks:mu
+	v int
+}
+
+type rfRW struct {
+	mu sync.RWMutex
+	// +checklocks:mu
+	v int
+}
+
+func rfSeq(xs []*rfBox) func(func(*rfBox) bool)       { return func(func(*rfBox) bool) {} }
+func rfSeq2(xs []*rfBox) func(func(int, *rfBox) bool) { return func(func(int, *rfBox) bool) {} }
+func rfSeqRW(xs []*rfRW) func(func(*rfRW) bool)       { return func(func(*rfRW) bool) {} }
+func rfN(n int) func(func(int) bool)                  { return func(func(int) bool) {} }
+func rfCond() bool                                    { return false }
+func rfMake(i int) *rfBox                             { return nil }
+func rfUse(int)                                       {}
+
+// +checklocksrelease:b.mu
+func (b *rfBox) release() { b.mu.Unlock() }
+
+// +checklocksacquire:b.mu
+// +checklocksunlockfunc:release
+func rfLockUF(b *rfBox) (v int, release func()) { b.mu.Lock(); return 0, b.mu.Unlock }
+
+// A deferred unlock of a lock on the body's own value is released at the body's return.
+func testRangeFuncDeferValue(xs []*rfBox) {
+	for x := range rfSeq(xs) {
+		x.mu.Lock()
+		defer x.mu.Unlock()
+		x.v = 1
+	}
+}
+
+func testRangeFuncDeferValue2(xs []*rfBox) {
+	for _, x := range rfSeq2(xs) {
+		x.mu.Lock()
+		defer x.mu.Unlock()
+		x.v = 1
+	}
+}
+
+func testRangeFuncDeferCallResult(n int) {
+	for i := range rfN(n) {
+		x := rfMake(i)
+		x.mu.Lock()
+		defer x.mu.Unlock()
+		x.v = 1
+	}
+}
+
+func testRangeFuncDeferEarlyReturn(xs []*rfBox) {
+	for x := range rfSeq(xs) {
+		x.mu.Lock()
+		defer x.mu.Unlock()
+		if rfCond() {
+			return
+		}
+		x.v = 1
+	}
+}
+
+func testRangeFuncDeferBreak(xs []*rfBox) {
+	for x := range rfSeq(xs) {
+		x.mu.Lock()
+		defer x.mu.Unlock()
+		if rfCond() {
+			break
+		}
+		x.v = 1
+	}
+}
+
+func testRangeFuncDeferContinue(xs []*rfBox) {
+	for x := range rfSeq(xs) {
+		x.mu.Lock()
+		defer x.mu.Unlock()
+		if rfCond() {
+			continue
+		}
+		x.v = 1
+	}
+}
+
+func testRangeFuncDeferReturnValue(xs []*rfBox) int {
+	for x := range rfSeq(xs) {
+		x.mu.Lock()
+		defer x.mu.Unlock()
+		if rfCond() {
+			return x.v
+		}
+	}
+	return 0
+}
+
+func testRangeFuncDeferNested(xs []*rfBox) {
+	for x := range rfSeq(xs) {
+		for y := range rfSeq(xs) {
+			y.mu.Lock()
+			defer y.mu.Unlock()
+			y.v = 1
+		}
+		x.mu.Lock()
+		defer x.mu.Unlock()
+		x.v = 2
+	}
+}
+
+func testRangeFuncDeferRUnlock(xs []*rfRW) {
+	for x := range rfSeqRW(xs) {
+		x.mu.RLock()
+		defer x.mu.RUnlock()
+		_ = x.v
+	}
+}
+
+func testRangeFuncDeferIndexed(xs []*rfBox, n int) {
+	for i := range rfN(n) {
+		xs[i].mu.Lock()
+		defer xs[i].mu.Unlock()
+		xs[i].v = 1
+	}
+}
+
+func testRangeFuncDeferNoopArg(xs []*rfBox) {
+	for x := range rfSeq(xs) {
+		x.mu.Lock()
+		defer rfUse(x.v)
+		defer x.mu.Unlock()
+	}
+}
+
+func testRangeFuncDeferForced(xs []*rfBox) {
+	for x := range rfSeq(xs) {
+		defer x.mu.Unlock() // +checklocksforce
+	}
+}
+
+// A Locker made in the body over an outer mutex counts as the body's own; the plain loop is equally silent.
+func testRangeFuncDeferLockerOuter(xs []*rfBox, t *rfBox) {
+	for range rfSeq(xs) {
+		var l sync.Locker = &t.mu
+		l.Lock()
+		defer l.Unlock()
+	}
+}
+
+// An unlock that would fail is reported at the defer.
+func testRangeFuncDeferNotHeld(xs []*rfBox) {
+	for x := range rfSeq(xs) {
+		defer x.mu.Unlock() // +checklocksfail=already unlocked or locked differently
+	}
+}
+
+func testRangeFuncDeferMarker(xs []*rfBox, n int) {
+	for range rfSeq(xs) {
+		for i := 0; i < n; i++ {
+			z := rfMake(i)
+			z.mu.Lock()
+		}
+		y := rfMake(0)
+		defer y.mu.Unlock() // +checklocksfail=already unlocked or locked differently
+	}
+}
+
+func testRangeFuncDeferThenUnlock(xs []*rfBox) {
+	for x := range rfSeq(xs) {
+		x.mu.Lock()
+		defer x.mu.Unlock() // +checklocksfail=already unlocked or locked differently
+		x.v = 1
+		x.mu.Unlock()
+	}
+}
+
+func testRangeFuncDeferWrongMode(xs []*rfRW) {
+	for x := range rfSeqRW(xs) {
+		x.mu.RLock()
+		defer x.mu.Unlock() // +checklocksfail=already unlocked or locked differently
+		_ = x.v
+	} // +checklocksfail=return with unexpected locks held
+}
+
+func testRangeFuncDeferDouble(xs []*rfBox) {
+	for x := range rfSeq(xs) {
+		x.mu.Lock()
+		defer x.mu.Unlock() // +checklocksfail=already unlocked or locked differently
+		defer x.mu.Unlock()
+		x.v = 1
+	} // +checklocksfail=return with unexpected locks held
+}
+
+func testRangeFuncDeferCondUnlock(xs []*rfBox) {
+	for x := range rfSeq(xs) {
+		x.mu.Lock()
+		defer x.mu.Unlock() // +checklocksfail=already unlocked or locked differently
+		x.v = 1
+		if rfCond() {
+			x.mu.Unlock()
+		}
+	}
+}
+
+// +checklocksignore
+func testRangeFuncDeferIgnored(xs []*rfBox) {
+	for x := range rfSeq(xs) {
+		x.mu.Lock()
+		defer x.mu.Unlock()
+		defer x.mu.Unlock()
+		x.v = 1
+	}
+}
+
+// A lock on a value outside the body is the same lock on the next pass, so it keeps its row.
+func testRangeFuncDeferOutside(t *rfBox, n int) {
+	for i := range rfN(n) {
+		t.mu.Lock()
+		defer t.mu.Unlock()
+		t.v = i
+	} // +checklocksfail=return with unexpected locks held
+}
+
+func testRangeFuncDeferAssigned(xs []*rfBox) {
+	var x *rfBox
+	for x = range rfSeq(xs) {
+		x.mu.Lock()
+		defer x.mu.Unlock()
+		x.v = 1
+	} // +checklocksfail=return with unexpected locks held
+	_ = x
+}
+
+func testRangeFuncDeferNestedOuter(xs []*rfBox) {
+	for x := range rfSeq(xs) {
+		for range rfN(2) {
+			x.mu.Lock()
+			defer x.mu.Unlock()
+			x.v = 1
+		} // +checklocksfail=return with unexpected locks held
+	}
+}
+
+func testRangeFuncDeferOutsideBreak(t *rfBox, n int) {
+	for range rfN(n) {
+		t.mu.Lock()
+		defer t.mu.Unlock()
+		break // +checklocksfail=return with unexpected locks held
+	}
+	t.mu.Lock()
+	t.v = 1
+	t.mu.Unlock()
+}
+
+func testRangeFuncDeferHeldNotTaken(xs []*rfBox) {
+	for x := range rfSeq(xs) {
+		x.mu.Lock()
+		x.v = 1
+	} // +checklocksfail=return with unexpected locks held
+}
+
+func testRangeFuncDeferReleaser(xs []*rfBox) {
+	for x := range rfSeq(xs) {
+		x.mu.Lock()
+		defer x.release()
+		x.v = 1
+	} // +checklocksfail=return with unexpected locks held
+}
+
+func testRangeFuncDeferUnlockFunc(xs []*rfBox) {
+	for x := range rfSeq(xs) {
+		_, release := rfLockUF(x)
+		defer release()
+		x.v = 1
+	} // +checklocksfail=return with unexpected locks held
+}
+
+func testRangeFuncDeferLiteral(xs []*rfBox) {
+	for x := range rfSeq(xs) {
+		x.mu.Lock()
+		defer func() { x.mu.Unlock() }() // +checklocksfail=already unlocked or locked differently
+		x.v = 1
+	} // +checklocksfail=return with unexpected locks held
+}
+
+func testRangeFuncDeferInnerLoop(xs []*rfBox, n int) {
+	for range rfSeq(xs) {
+		for i := 0; i < n; i++ {
+			y := rfMake(i)
+			y.mu.Lock()
+			defer y.mu.Unlock()
+			y.v = 1
+		}
+	}
+}
+
+func testRangeFuncDeferConditional(xs []*rfBox) {
+	for x := range rfSeq(xs) {
+		x.mu.Lock()
+		if rfCond() {
+			defer x.mu.Unlock()
+		}
+		x.v = 1
+	} // +checklocksfail=return with unexpected locks held
+}
+
+// A releaser beside a direct unlock, in either order, keeps the row.
+func testRangeFuncDeferReleaserAfter(xs []*rfBox) {
+	for x := range rfSeq(xs) {
+		x.mu.Lock()
+		defer x.mu.Unlock()
+		defer x.release()
+		x.v = 1
+	} // +checklocksfail=return with unexpected locks held
+}
+
+func testRangeFuncDeferReleaserBefore(xs []*rfBox) {
+	for x := range rfSeq(xs) {
+		x.mu.Lock()
+		defer x.release()
+		defer x.mu.Unlock()
+		x.v = 1
+	} // +checklocksfail=return with unexpected locks held
+}
+
+// One body-local and one outside lock: nothing is credited.
+func testRangeFuncDeferMixed(xs []*rfBox, t *rfBox) {
+	for x := range rfSeq(xs) {
+		x.mu.Lock()
+		defer x.mu.Unlock()
+		t.mu.Lock()
+		defer t.mu.Unlock()
+		x.v = 1
+	} // +checklocksfail=return with unexpected locks held
+}
+
+// A credit that succeeds leaves the other held locks reported.
+func testRangeFuncDeferLeakOther(xs []*rfBox) {
+	for x := range rfSeq(xs) {
+		x.mu.Lock()
+		defer x.mu.Unlock()
+		y := rfMake(0)
+		y.mu.Lock()
+	} // +checklocksfail=return with unexpected locks held
+}
+
+// A lock dropped at a back edge in the body ends the credit.
+func testRangeFuncDeferInnerLeak(xs []*rfBox) {
+	for range rfSeq(xs) {
+		for {
+			y := rfMake(0)
+			y.mu.Lock()
+			if rfCond() {
+				defer y.mu.Unlock()
+				break
+			}
+		}
+	} // +checklocksfail=return with unexpected locks held
+}
+
+// A release through another name for the held mutex keeps the return row and gets none at the defer.
+func testRangeFuncDeferLockerParam(xs []*rfBox) {
+	for x := range rfSeq(xs) {
+		var l sync.Locker = &x.mu
+		x.mu.Lock()
+		defer l.Unlock()
+		x.v = 1
+	} // +checklocksfail=return with unexpected locks held
+}
+
+func testRangeFuncDeferAssertParam(xs []*rfBox) {
+	for x := range rfSeq(xs) {
+		y := any(x).(*rfBox)
+		y.mu.Lock()
+		defer x.mu.Unlock()
+		y.v = 1
+	} // +checklocksfail=return with unexpected locks held
+}
+
+// A forced or ignored failing release does not end the credit.
+func testRangeFuncDeferForcedOther(xs []*rfBox) {
+	for x := range rfSeq(xs) {
+		y := rfMake(0)
+		x.mu.Lock()
+		defer x.mu.Unlock()
+		defer y.mu.Unlock() // +checklocksforce
+		x.v = 1
+	}
+}
+
+func testRangeFuncDeferForcedDouble(xs []*rfBox) {
+	for x := range rfSeq(xs) {
+		x.mu.Lock()
+		defer x.mu.Unlock() // +checklocksforce
+		defer x.mu.Unlock()
+		x.v = 1
+	}
 }

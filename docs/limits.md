@@ -192,8 +192,32 @@ is also reported as a mismatched unlock.
 *   A deferred func variable that joins releasers is not followed.
 *   A releaser that is passed on, stored, returned or captured is unknown there, and the lock stays held.
     If the caller also calls it, that call releases the lock and the escape is not reported.
-*   A result-rooted lock that leaks inside a loop is not reported, releaser or not.
+*   Locks taken in a loop: see [Locks taken in a loop](#locks-taken-in-a-loop).
 *   A marker with no colon is not read.
+
+## Range-over-func bodies
+
+*   A deferred unlock in the body is counted only when every deferred call pending at that return that
+    can touch a lock is a direct unlock of a lock on the body's own value, outside any loop in the body,
+    with no lock dropped at a loop's back edge on the way, in the body or before the loop; a deferred
+    releaser, unlock func or literal keeps the row.
+*   Any value made in the body counts as the body's own, even when it reaches an outer lock (a Phi,
+    interface conversion, composite value, call result, or an index or map key computed in the body). The
+    plain loop is equally silent.
+*   The deferred unlock's receiver is resolved at the body's return, so a store to its variable, field or
+    element after the defer is not seen. The plain loop is equally silent.
+*   A deferred unlock is not counted when the loop assigns to an outer variable (`for x = range`).
+*   After the loop, a lock whose deferred unlock was counted in the body is not seen as held in the
+    enclosing function, though Go holds it until that function returns.
+
+## Locks taken in a loop
+
+A lock taken through a value the loop defines (a call result, a range or map value, an element indexed by
+the loop variable, a value of an outer loop) that is still held when that loop goes round again is not
+reported, whether no path releases it or a `continue` or a branch skips the release. Code that locks every
+element, keeps one locked or hands it on has the same shape. Leaving that loop by `break` or `return` while
+holding it is reported, and a lock rooted outside the loop is reported as already locked on the next pass.
+See [Locks lost in a loop](checklocks.md#locks-lost-in-a-loop).
 
 ## Limits described with their analyzers
 

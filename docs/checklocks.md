@@ -479,9 +479,16 @@ Each iteration must end holding exactly those locks:
 
 A `break` or `return` in the body that leaves a lock taken or released in the
 body also reports `return with unexpected locks held`, at the `break` or
-`return`. That change is not carried past the loop, and defers inside the body
-are not followed after it. Known false negative: a lock released before a
-`break` still counts as held after the loop.
+`return`. That change is not carried past the loop. A direct deferred unlock in
+the body, of a lock rooted at the body's own parameter or value (or indexed by
+one), counts as released at the body's return when every deferred call
+pending at that return that can touch a lock is such an unlock, none is inside
+a loop in the body, and no lock was dropped at a loop's back edge on the way,
+in the body or before it. A release that would fail is reported at the defer
+when its lock is held at that return or the return would otherwise pass;
+otherwise the return's own row stands. Otherwise the defers are not counted.
+Known false negative: a lock released before a `break` still counts as held
+after the loop.
 
 A closure passed to any other function is analyzed holding nothing, as above.
 

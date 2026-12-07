@@ -224,3 +224,70 @@ func (pc *passContext) joinDefers(wc *walkContext, from int) {
 		r.parity.joined(in[r], out[r])
 	}
 }
+
+// rangeDeferCredit returns rls less the locks its deferred unlocks drop, for the return of a range-over-func
+// body whose defers run only when the enclosing function returns. It credits nothing unless no lock was dropped at a
+// back edge on the way and every relevant deferred call is a direct unlock of a body-local lock off any cycle.
+func (pc *passContext) rangeDeferCredit(wc *walkContext, rls *lockState) *lockState {
+	defers := rls.deferStack.defers
+	if !isRangeBody(wc.fn) || len(defers) == 0 {
+		return rls
+	}
+	if rls.markerSet() {
+		return rls
+	}
+	crs := rls.fork()
+	cyclic := pc.cfgOf(wc.fn).cyclic
+	for _, d := range defers {
+		_, op, recv, ok := lockCallSite(pc.pass, d.Common())
+		if !ok || op != opRelease || cyclic[d.Block()] {
+			return rls
+		}
+		rv := makeResolvedValue(recv, nil)
+		p, _ := rv.valueAndObject(crs)
+		if !bodyLocal(wc.fn, crs.aliasPath(p)) {
+			return rls
+		}
+	}
+	for i := len(defers) - 1; i >= 0; i-- {
+		d := defers[i]
+		fn, _, recv, _ := lockCallSite(pc.pass, d.Common())
+		path, ok := crs.unlockField(makeResolvedValue(recv, nil), !lockOpShared(fn.Name()))
+		if ok {
+			continue
+		}
+		pc.decide(decisionAt{inst: d, pos: d.Pos(), context: wc.context}, lockOpUnlock, false)
+		if _, forced := pc.forced[pc.positionKey(d.Pos())]; forced || wc.lff.Ignore {
+			pc.suppressed()
+			continue
+		}
+		if _, held := rls.lockedMutexes[path.Key()]; held || rls.countOnReturn(wc.entryLocks) == 0 {
+			pc.maybeFailLocks(crs, d.Pos(), "%s already unlocked or locked differently (locks: %s)", path.String(), crs.String())
+		}
+		return rls
+	}
+	return crs
+}
+
+// bodyLocal reports whether p starts at, or is indexed by, a parameter or value of fn itself.
+func bodyLocal(fn *ssa.Function, p lockPath) bool {
+	switch v := p.root.value.(type) {
+	case *ssa.Parameter:
+		if v.Parent() == fn {
+			return true
+		}
+	case ssa.Instruction:
+		if v.Block() != nil && v.Parent() == fn {
+			return true
+		}
+	}
+	for _, step := range p.steps {
+		switch step.kind {
+		case stepIndex, stepIndexAddr, stepLookup:
+			if bodyLocal(fn, step.index) {
+				return true
+			}
+		}
+	}
+	return false
+}
