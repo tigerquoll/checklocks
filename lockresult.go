@@ -150,7 +150,7 @@ func isNilConst(v ssa.Value) bool {
 // nonNilSucc walks only the non-nil arm of a nil test on a pointer that a held lock was reached through:
 // reaching it evaluated a field of the pointer, which panics on nil.
 func nonNilSucc(block *ssa.BasicBlock, ls *lockState) *ssa.BasicBlock {
-	if len(block.Succs) != 2 || len(block.Instrs) == 0 {
+	if len(block.Succs) != 2 {
 		return nil
 	}
 	ifi, ok := block.Instrs[len(block.Instrs)-1].(*ssa.If)

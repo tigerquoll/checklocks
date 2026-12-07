@@ -595,11 +595,12 @@ func npD2(u *npU, d *npT) { // +checklocksfail=incompatible return states
 }
 
 // D4: a TryLock success.
-func npD4(c *npT) {
+func npD4(c, d *npT) {
 	if !c.mu.TryLock() {
 		return
 	}
 	if c == nil {
+		d.mu.Unlock()
 		return
 	}
 	c.mu.Unlock()
@@ -735,4 +736,16 @@ func npD(s iter.Seq[*npT], d *npT) {
 		}
 		c.mu.Unlock()
 	}
+}
+
+// B: a dead arm's literal is walked on its own.
+func npB(c, d *npT) {
+	c.mu.Lock()
+	if c == nil {
+		d.v = 1
+		func() { d.mu.Unlock() }() // +checklocksfail=already unlocked
+		defer d.mu.Unlock()
+		return
+	}
+	c.mu.Unlock()
 }

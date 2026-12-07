@@ -1672,6 +1672,7 @@ func (pc *passContext) replay() {
 	pc.emit = emitReplay
 	pc.recordEntry()
 	for _, r := range pc.records {
+		pc.recordBlock(r)
 		for run := 0; run < replayRuns; run++ {
 			pc.current = r
 			n := len(pc.records)

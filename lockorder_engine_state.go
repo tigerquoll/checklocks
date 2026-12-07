@@ -90,6 +90,9 @@ func (pc *lockOrderContext) noRecordReason(inst ssa.Instruction) string {
 		return why
 	}
 	if _, walked := view.entryOf(fn); walked {
+		if !view.blocks[inst.Block()] {
+			return "block not reached"
+		}
 		return "walked, site unrecorded"
 	}
 	return "not walked"

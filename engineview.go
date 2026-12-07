@@ -64,6 +64,9 @@ type engineView struct {
 
 	// callOnly caches recordable.
 	callOnly map[*ssa.Function]bool
+
+	// blocks is the blocks some walk's state reached.
+	blocks map[*ssa.BasicBlock]bool
 }
 
 // deferPair is a deferred call as run by one return.
@@ -500,6 +503,18 @@ func (pc *passContext) recordEntry() {
 		return
 	}
 	pc.engine.setEntry(r.wc.fn, r.parent.lockedMutexes, pc.entryGuards)
+}
+
+// recordBlock records that a walk's state reached r's block.
+func (pc *passContext) recordBlock(r *blockRecord) {
+	e := pc.engine
+	if e == nil || r.wc.foreign || pc.foreign {
+		return
+	}
+	if e.blocks == nil {
+		e.blocks = make(map[*ssa.BasicBlock]bool)
+	}
+	e.blocks[r.block] = true
 }
 
 // recordGaveUp records why the walk of fn was abandoned.
