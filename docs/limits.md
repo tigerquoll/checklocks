@@ -219,6 +219,18 @@ element, keeps one locked or hands it on has the same shape. Leaving that loop b
 holding it is reported, and a lock rooted outside the loop is reported as already locked on the next pass.
 See [Locks lost in a loop](checklocks.md#locks-lost-in-a-loop).
 
+## Values that differ by path
+
+A variable that takes different values on different paths (`cur = next` in a loop, `last = x` under an
+`if`) is a name of its own, and a nil or sentinel test on it does not say which value it holds. A lock
+taken through one of those values and released through the variable is reported at the release as
+`already unlocked or locked differently`, and stays held under its first name (`return with unexpected
+locks held`, `incompatible return states`). Hand-over-hand walks, loops that keep the last element locked
+and loops that find an element and break report this way, as do their `if` forms with no loop, and an
+index computed from the loop variable (`xs[i-1]` for the element locked as `xs[i]`). Holding the lock round
+the loop is itself silent ([Locks taken in a loop](#locks-taken-in-a-loop)). `+checklocksignore` on the
+function clears it.
+
 ## Limits described with their analyzers
 
 *   Objects under construction: [Limits](construction.md#limits).
