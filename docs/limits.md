@@ -278,6 +278,19 @@ back:
     new one, so a missing lock on it, a lock leaked through it or a release of a lock not held can go
     unreported, and the same lock reached two ways can get two names, so an access can be reported while
     the lock is held.
+*   A literal walked on its own or run as a goroutine that re-points a captured pointer (`p = p.next`,
+    `p = q`) still names `p` as it did before the change, so the old and the new value share one name.
+    A lock taken through `p` before the change is taken to cover an access through `p` after it, and
+    the missing lock is not reported; in a loop that keeps that lock, the lock taken through `p` on the
+    next pass is reported as already locked. The same holds when a literal walked in place re-points
+    `p` twice, and when a literal, walked in place or on its own, keeps the old value in a variable and
+    locks through it after the change (`q := p; p = p.next; q.mu.Lock()`). The other way round, a lock
+    taken on the new value before the change (`p.next.mu.Lock(); p = p.next` or `q.mu.Lock(); p = q`,
+    walked in place or on its own) is not seen as held through `p`, so the access through `p` is
+    reported and, when the lock is released through `p`, so are the release and the return; in a loop
+    the lock taken through `p.next` on the next pass is reported as already locked. A literal nested in
+    one that has re-pointed `p` names `p` from the value stored into it: after `p = p.next` a lock
+    through `p.next` covers its access, and a lock through `p` does not cover it after either change.
 
 ## Locks taken in a loop
 
