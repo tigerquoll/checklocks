@@ -262,10 +262,12 @@ back:
     literal or by a declared function passed its address. A declared function passed the variable's address
     is not seen either, whether it is called in the literal or in the function itself. The same assignment
     written in line is judged by the new value. A later literal reads `x` as the function around it
-    does, whether or not `x` held a value. A write this analysis does not see (by a literal, a
+    does, whether or not `x` held a value; a struct variable given an initial value is the exception, and
+    keeps a name of its own in the literal. A write this analysis does not see (by a literal, a
     goroutine, a declared function through `x`'s address, reflect or unsafe), and a literal deferred on
     an earlier pass of a loop, are judged against the old object. A lock taken through `x` afterwards
-    can be reported as already locked.
+    can be reported as already locked, and a release in the literal can hide a lock the function around
+    it leaks.
 
 ## Locks taken in a loop
 

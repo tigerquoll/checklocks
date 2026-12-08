@@ -34,7 +34,8 @@ func (l *lockState) boundAddr(x *ssa.FreeVar) (ssa.Value, bool) {
 			k = fv
 			continue
 		}
-		// A bound method's receiver is a value fixed when the method value was made.
+		// Only an Alloc: a bound method's receiver loaded or computed elsewhere is a value
+		// fixed when the method value was made.
 		if _, ok := b.(*ssa.Alloc); !ok {
 			return nil, false
 		}
