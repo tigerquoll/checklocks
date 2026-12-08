@@ -261,8 +261,11 @@ back:
     package-level variable the literal assigns, and a write through a pointer to the variable, by the
     literal or by a declared function passed its address. A declared function passed the variable's address
     is not seen either, whether it is called in the literal or in the function itself. The same assignment
-    written in line is judged by the new value. Code that reaches its locks and guarded fields only through `x`, where `x` held a
-    value before the call, is not affected.
+    written in line is judged by the new value. A later literal reads `x` as the function around it
+    does, whether or not `x` held a value. A write this analysis does not see (by a literal, a
+    goroutine, a declared function through `x`'s address, reflect or unsafe), and a literal deferred on
+    an earlier pass of a loop, are judged against the old object. A lock taken through `x` afterwards
+    can be reported as already locked.
 
 ## Locks taken in a loop
 
