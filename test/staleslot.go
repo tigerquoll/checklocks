@@ -44,7 +44,7 @@ func ssW2(a, b *ssR) {
 	x.mu.Unlock()
 }
 
-// Limit: the outer function reads x's value from before the literal assigned it (docs/limits.md, Function literals walked in place).
+// Limit: the outer function reads x's value from before the loop body assigned it (docs/limits.md, Function literals walked in place).
 func ssS10(a, b *ssR) {
 	x := a
 	for range ssSeq {

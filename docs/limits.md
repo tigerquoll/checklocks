@@ -259,8 +259,9 @@ back:
     is of `b`'s lock; and the reports name `a`'s lock. It makes no difference whether a lock is held at
     the call. The same holds for a literal nested in the literal, a range-over-func loop body, a
     package-level variable the literal assigns, and a write through a pointer to the variable, by the
-    literal or by a declared function passed its address. The same assignment written in line is judged
-    by the new value. Code that reaches its locks and guarded fields only through `x`, where `x` held a
+    literal or by a declared function passed its address. A declared function passed the variable's address
+    is not seen either, whether it is called in the literal or in the function itself. The same assignment
+    written in line is judged by the new value. Code that reaches its locks and guarded fields only through `x`, where `x` held a
     value before the call, is not affected.
 
 ## Locks taken in a loop
