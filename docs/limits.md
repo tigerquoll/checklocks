@@ -223,6 +223,10 @@ is also reported as a mismatched unlock.
 *   A deferred unlock is not counted when the loop assigns to an outer variable (`for x = range`).
 *   After the loop, a lock whose deferred unlock was counted in the body is not seen as held in the
     enclosing function, though Go holds it until that function returns.
+*   After a function literal stores a local's address through a captured variable (`x = &y`), a range body
+    in it reads `x` as `y`'s value, as the literal does, so a lock taken through `y` itself is not seen as
+    the lock on `x`. A literal walked in place at the same spot reads `x` as `y`'s address instead, so a
+    lock taken through `x` is not seen there.
 
 ## Function literals walked in place
 
