@@ -69,6 +69,10 @@ type lockState struct {
 	// multiple use of the same memory location.
 	used map[ssa.Value]struct{}
 
+	// cut marks a free variable whose resolution came back to it. Like used, it is
+	// temporary, and it is made on first use.
+	cut map[ssa.Value]struct{}
+
 	// substitutions overrides the resolution of a value. It is used for
 	// the result of a call to a function that returns a package-level
 	// variable, which resolves to that variable. See accessor.go.
@@ -477,6 +481,17 @@ func (l *lockState) valueAndObject(v ssa.Value) (lockPath, types.Object) {
 		if alloc, ok := l.boundAddr(x); ok {
 			return l.valueAndObject(alloc)
 		}
+		// A resolution that comes back to x while resolving what x holds marks x, and x is
+		// then named by that value.
+		if _, ok := l.used[x]; ok {
+			l.markCut(x)
+			return newLockPath(pathRootFreeVar, x, nil, x.Name()), nil
+		}
+		l.used[x] = struct{}{}
+		defer func() {
+			delete(l.used, x)
+			delete(l.cut, x)
+		}()
 		// Attempt to resolve this, in case we are being invoked in a
 		// scope where all the variables are bound.
 		l.oracle.read(x)
@@ -488,7 +503,17 @@ func (l *lockState) valueAndObject(v ssa.Value) (lockPath, types.Object) {
 			l.oracle.read(v)
 			stored, ok := l.stored[v]
 			if ok {
-				return l.valueAndObject(stored)
+				// x is named by what its binding holds, unless that comes back to x. Then,
+				// after a store through x in this literal, v is x's value.
+				p, obj := l.valueAndObject(stored)
+				if _, cut := l.cut[x]; !cut {
+					return p, obj
+				}
+				delete(l.cut, x)
+				if v != nil && !types.Identical(v.Type(), x.Type()) {
+					return l.heldBy(x, v)
+				}
+				return newLockPath(pathRootValue, stored, nil, l.valueToken(stored)), nil
 			}
 		}
 		// A closure nested in another captures the enclosing closure's own
@@ -573,6 +598,23 @@ func (l *lockState) valueAndObject(v ssa.Value) (lockPath, types.Object) {
 	// Any other value (an alloc, a return value, ...) is named by its place in the
 	// ssa graph, which is unique and the same in every run.
 	return newLockPath(pathRootValue, v, nil, l.valueToken(v)), nil
+}
+
+// markCut records that the resolution of x came back to x.
+func (l *lockState) markCut(x ssa.Value) {
+	if l.cut == nil {
+		l.cut = make(map[ssa.Value]struct{})
+	}
+	l.cut[x] = struct{}{}
+}
+
+// heldBy resolves h, the value x holds. If that came back to x, x is named by h itself.
+func (l *lockState) heldBy(x, h ssa.Value) (lockPath, types.Object) {
+	p, obj := l.valueAndObject(h)
+	if _, ok := l.cut[x]; ok {
+		return newLockPath(pathRootValue, h, nil, l.valueToken(h)), nil
+	}
+	return p, obj
 }
 
 // valueToken names a value that decomposes no further.

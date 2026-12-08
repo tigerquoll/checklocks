@@ -272,6 +272,12 @@ back:
     an earlier pass of a loop, are judged against the old object. A lock taken through `x` afterwards
     can be reported as already locked, and a release in the literal can hide a lock the function around
     it leaks.
+*   After a literal loads through a captured variable and then re-points it (`t := *p; p = &t`), `p` is
+    named from the value stored into it, not from what it held before, whether the literal is walked in
+    place or on its own and in literals nested in it. A value loaded before the change can be read as the
+    new one, so a missing lock on it, a lock leaked through it or a release of a lock not held can go
+    unreported, and the same lock reached two ways can get two names, so an access can be reported while
+    the lock is held.
 
 ## Locks taken in a loop
 
