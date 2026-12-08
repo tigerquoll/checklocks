@@ -230,13 +230,12 @@ func pdRecoverBranch(t *pdT, bad bool) {
 	}
 } // +checklocksfail=return with unexpected locks held
 
-// Limit: the flag that guards the deferred unlock is not followed at the return or the panic, so every row here is false.
 func pdFlagUnlock(t *pdT, bad bool) {
 	t.mu.Lock()
 	locked := true
-	defer func() { // +checklocksfail=incompatible return states
+	defer func() {
 		if locked {
-			t.mu.Unlock() // +checklocksfail=already unlocked
+			t.mu.Unlock()
 		}
 	}()
 	if bad {
@@ -245,7 +244,7 @@ func pdFlagUnlock(t *pdT, bad bool) {
 		panic("x")
 	}
 	t.x = 1
-} // +checklocksfail=return with unexpected locks held
+}
 
 // Limit: a deferred method value is checked without its receiver; its report has no position, so -checklocks.wrappers=false hides it.
 func pdMethodValue(t *pdT) {

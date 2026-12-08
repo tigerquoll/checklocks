@@ -48,8 +48,8 @@ type slotInfo struct {
 }
 
 // relevantSlots returns the slots of fn whose stored values a lock resolution may load, the flag
-// of each unlock-once closure fn makes and each func Phi of makers, unless fn is solved without them.
-// It resolves no values: it follows the operands valueAndObject follows.
+// of each unlock-once closure fn makes, each followed bool flag and each func Phi of makers, unless
+// fn is solved without them. It resolves no values: it follows the operands valueAndObject follows.
 func (pc *passContext) relevantSlots(fn *ssa.Function) *slotInfo {
 	si := pc.slotPass(fn)
 	if si == nil || si.slots != nil {
@@ -68,6 +68,10 @@ func (pc *passContext) relevantSlots(fn *ssa.Function) *slotInfo {
 			case *ssa.MakeClosure:
 				if o := pc.onceOf(x.Fn.(*ssa.Function)); o != nil && o.mc == x {
 					si.slots[o.alloc] = true
+				}
+			case *ssa.Alloc:
+				if pc.boolFlagOf(x) != nil {
+					si.slots[x] = true
 				}
 			case *ssa.Phi:
 				if pc.makerPhi(x) {

@@ -58,10 +58,9 @@ range), for an enclosing function at a panic inside a function literal it
 calls, or at the enclosing function's return for a deferred call written in the
 body of a range-over-func loop. The locks held when a function leaves through a
 recovered panic are not checked. At a panic, a deferred function literal is
-checked as if `recover` returned nil, a deferred call through a method value
-that is not paired is checked without its receiver, and a captured flag
-that guards a deferred unlock is not followed, so each can give a false report
-there. A deferred call that
+checked as if `recover` returned nil, and a deferred call through a method value
+that is not paired is checked without its receiver, so each can give a false
+report there. A deferred call that
 runs at both a return and a panic is reported once for each set of locks held.
 Checking a deferred call at a panic can turn a lock-state answer at that defer
 to unknown, also at a return. A deferred named call run at a panic records no
@@ -74,7 +73,16 @@ operation: a parameter, its copy captured by a function literal, a literal's own
 parameter, or a local defined once. A reassigned flag, a flag held in a field,
 three or more flags, and a function that gives up are walked once, with both
 values merged, so a lock taken and released under one of them is still held at
-the join as far as the analysis can tell. The walks of one literal at one site
+the join as far as the analysis can tell. A local bool declared outside any
+loop, set only to `true` or `false` by its own function, and tested once at the
+start of each function literal it calls or defers outside a loop, is followed
+into those literals when one of their branches takes or releases a lock; where
+following such flags makes the function, or a literal it makes, give up, or a
+parameter-flag walk falls back, that walk is redone without them, and literals
+of the function walked later do not follow them either. A called function that
+panics or exits the goroutine between a release and the store to such a flag is
+not modelled, so a deferred unlock that releases the lock again on that path is
+not reported, as for any deferred call. The walks of one literal at one site
 with different captured bindings are united, so a literal that releases one of
 two locks by a flag is reported as returning in incompatible states.
 

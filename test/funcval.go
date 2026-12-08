@@ -2424,14 +2424,14 @@ func fvcDlD1(t *fvcDlT) {
 
 func fvcDlD1twin(t *fvcDlT) {
 	var set bool
-	defer func() { // +checklocksfail=incompatible return states
+	defer func() {
 		if set {
 			t.mu.Unlock()
 		}
 	}()
 	t.mu.Lock()
 	set = true
-} // +checklocksfail=return with unexpected locks held
+}
 
 func fvcDlD2(t *fvcDlT) {
 	t.mu.Lock()

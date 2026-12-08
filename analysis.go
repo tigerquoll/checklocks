@@ -1385,6 +1385,7 @@ func (pc *passContext) checkInstruction(inst ssa.Instruction, wc *walkContext, l
 	switch x := inst.(type) {
 	case *ssa.Alloc:
 		pc.holderZero(x, ls)
+		pc.boolFlagZero(x, ls)
 	case *ssa.Store:
 		// Record that this value is holding this other value. This is
 		// because at the beginning of each ssa execution, there is a
@@ -1396,6 +1397,7 @@ func (pc *passContext) checkInstruction(inst ssa.Instruction, wc *walkContext, l
 		// state, but this is intentional.
 		ls.store(x.Addr, x.Val)
 		pc.holderStore(x, ls)
+		pc.boolFlagStore(x, ls)
 	case *ssa.Field:
 		if !wc.lff.Ignore {
 			pc.checkFieldAccess(wc, x, x.X, x.Field, ls, false)
@@ -1796,8 +1798,9 @@ func (pc *passContext) checkFunction(site callSite, outer *walkContext, fn *ssa.
 	}
 
 	var mark walkMark
+	flags := outer == nil && pc.familyFlags(fn)
 	family := outer == nil && !pc.phiOff[familyRoot(fn)] && pc.familyFuncPhis(fn)
-	if family {
+	if flags || family {
 		mark = pc.markWalk()
 	}
 retry:
@@ -1850,9 +1853,14 @@ retry:
 		}
 	}
 
-	if family && (wc.gaveUp || pc.overBudget || fellBack || pc.pflag.gaveUps > mark.gaveUps) {
+	if (flags || family) && (wc.gaveUp || pc.overBudget || fellBack || pc.pflag.gaveUps > mark.gaveUps) {
 		pc.rewindWalk(mark)
-		if family = pc.retryFamily(fn); family {
+		if flags {
+			flags = false
+			pc.flagsOff(fn)
+			family = !pc.phiOff[familyRoot(fn)] && pc.familyFuncPhis(fn)
+			mark = pc.markWalk()
+		} else if family = pc.retryFamily(fn); family {
 			mark = pc.markWalk()
 		}
 		goto retry
