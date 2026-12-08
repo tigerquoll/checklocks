@@ -474,6 +474,9 @@ func (l *lockState) valueAndObject(v ssa.Value) (lockPath, types.Object) {
 	case *ssa.Global:
 		return newLockPath(pathRootGlobal, x, x.Object(), x.Name()), x.Object()
 	case *ssa.FreeVar:
+		if alloc, ok := l.boundAddr(x); ok {
+			return l.valueAndObject(alloc)
+		}
 		// Attempt to resolve this, in case we are being invoked in a
 		// scope where all the variables are bound.
 		l.oracle.read(x)
@@ -509,6 +512,10 @@ func (l *lockState) valueAndObject(v ssa.Value) (lockPath, types.Object) {
 		// Is this loading a free variable? If yes, then this can be
 		// resolved in the original isAlias function.
 		if fv, ok := x.X.(*ssa.FreeVar); ok {
+			if alloc, ok := l.boundAddr(fv); ok {
+				s, obj := l.valueAndObject(alloc)
+				return s.extend(lockStep{kind: stepDeref}), obj
+			}
 			return l.valueAndObject(fv)
 		}
 		// Should be try to resolve via a memory address? This needs to
