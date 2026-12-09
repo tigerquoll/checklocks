@@ -282,3 +282,101 @@ func GetPtrGuarded(ok bool) (c *PtrGuarded, unlock func()) {
 	c.Mu.Lock()
 	return c, c.Mu.Unlock
 }
+
+type TrwT5Err struct{ s string }
+
+func (e *TrwT5Err) Error() string { return e.s }
+
+var TrwT5EBUSY = &TrwT5Err{"busy"} // +checklocksfail=may require checklocks annotation for mountMu, used with lock held 100% of the time
+
+type TrwT5Dentry struct {
+	Mu sync.Mutex
+	// +checklocks:Mu
+	Dead bool
+}
+
+type TrwT5VFS struct {
+	mountMu sync.Mutex
+	// +checklocks:mountMu
+	mountpoints map[*TrwT5Dentry]int
+}
+
+// +checklocksacquire:vfs.mountMu
+func (vfs *TrwT5VFS) lockMounts() { vfs.mountMu.Lock() }
+
+// +checklocksrelease:vfs.mountMu
+func (vfs *TrwT5VFS) unlockMounts() { vfs.mountMu.Unlock() }
+
+// +checklocksacquire:d.Mu
+func (vfs *TrwT5VFS) PrepareDeleteDentry(d *TrwT5Dentry) error {
+	vfs.lockMounts()
+	defer vfs.unlockMounts()
+	if vfs.mountpoints[d] != 0 {
+		return TrwT5EBUSY // +checklocksforce
+	}
+	d.Mu.Lock()
+	return nil
+}
+
+// +checklocksrelease:d.Mu
+func (vfs *TrwT5VFS) CommitDeleteDentry(d *TrwT5Dentry) {
+	d.Dead = true
+	d.Mu.Unlock()
+}
+
+type TrwT5E struct {
+	Mu sync.Mutex
+	// +checklocks:Mu
+	V int
+}
+
+// +checklocksacquire:e.Mu
+func (e *TrwT5E) TryLock() bool {
+	return e.Mu.TryLock() // +checklocksforce
+}
+
+// +checklocksacquire:e.Mu
+func (e *TrwT5E) LockBoth() bool {
+	e.Mu.Lock()
+	return e.V > 0
+}
+
+type TrwXpkgT struct {
+	Mu sync.Mutex
+	// +checklocks:Mu
+	V int
+}
+
+// +checklocksacquire:t.Mu
+func TrwXpkgTry(t *TrwXpkgT) bool {
+	return t.Mu.TryLock() // +checklocksfail=lock t.Mu (&({param:t}.Mu)) not held exclusively (locks: no locks held)
+}
+
+func TrwXpkgSink(**TrwXpkgT) {}
+
+// +checklocksacquire:t.Mu
+func TrwXpkgTryKill(t, u *TrwXpkgT, fast bool) bool {
+	if fast {
+		t.Mu.Lock()
+		return true
+	}
+	x := u
+	TrwXpkgSink(&x)
+	x.Mu.Lock()
+	x = t
+	x.Mu.Lock()
+	x = u
+	x.Mu.Unlock()
+	return false // +checklocksforce
+}
+
+type TrwXpkgG[E any] struct {
+	Mu sync.Mutex
+	// +checklocks:Mu
+	V E
+}
+
+// +checklocksacquire:g.Mu
+func (g *TrwXpkgG[E]) Try() bool {
+	return g.Mu.TryLock() // +checklocksfail=lock g.Mu (&({param:g}.Mu)) not held exclusively (locks: no locks held)
+}

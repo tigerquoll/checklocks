@@ -789,6 +789,9 @@ func (pc *passContext) postFunctionCallUpdate(site callSite, lff *lockFunctionFa
 		pc.decide(at, acquire, ok, g.fieldName)
 		if ok {
 			ls.setDerefs(p, reachedThrough(g.rv.value, p.root.value))
+			if lff.AcquireOnSuccess && site.kind == siteCall && pc.isTestedTryWrap(site.instr) {
+				ls.markTryCall(p, site.instr.(*ssa.Call))
+			}
 		}
 		if ok || (preHeld && preInfo.assumed) {
 			if i := slices.IndexFunc(lost, func(l lockPath) bool { return l.Key() == p.Key() }); i >= 0 {

@@ -42,6 +42,10 @@ type lockInfo struct {
 	// derefs marks a lock whose acquisition evaluated a step off the path's root, so the root was not nil.
 	derefs bool
 
+	// tryCall is the call to a function whose acquire holds only on success that took this lock,
+	// set until the edges of the If testing its result; see trywrap.go.
+	tryCall *ssa.Call
+
 	// path is the lock's name; its key is the key the lock is held under.
 	path lockPath
 }

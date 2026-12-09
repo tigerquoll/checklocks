@@ -143,16 +143,27 @@ is also reported as a mismatched unlock.
     leak at that failure return is not reported (the call still reports "already
     locked"), and the function's "incompatible return states" row goes too.
 *   A wrapper that tests a `TryLock` or error-returning acquire result and returns it is
-    reported at its own return; its callers see a plain call.
+    reported at its own return. Its callers see a plain call, unless it is annotated
+    `+checklocksacquire` and its body shows that it returns `true` or a nil error whenever
+    it holds the lock; a caller that tests the result where it calls the wrapper then
+    drops the lock on the failure branch.
+*   Such a result is followed only when it is tested directly, as in `if w.TryLock()`,
+    `if !w.TryLock()` or `if err := w.Prepare(); err != nil`. A result kept and tested
+    after other code, compared with `== false`, returned in a `(T, bool)` pair, passed to
+    another call, or reached through an interface, a wrapper of a wrapper or recursion is
+    not followed, so the lock is taken on both branches there, as for a `TryLock` result
+    kept in a variable. A result tested directly and then recorded in a reassigned flag is
+    dropped on the failure branch, so an access guarded by that flag is reported, as for
+    `TryLock` (see Conditional locking).
 *   A type recognised only by a name ending in `Mutex` is a lease and not a lock when every
     one of its `Lock`, `Unlock`, `RLock`, `RUnlock`, `NestedLock` and `NestedUnlock` methods
     returns an `error`, with at least one acquire and one release among them. Its guards are
     not checked, and a `+checklocks:` annotation naming a field of that type is reported as
     not a Mutex unless the type is declared with `+checklockslocktype`. A type with any of
     those methods that returns no `error` stays a lock.
-*   `lockorder` counts a `TryLock` as taking its lock back on both branches, so an
-    acquire on the failure branch of a `TryLock` re-take can give a false order or
-    nesting report.
+*   `lockorder` counts a `TryLock`, and a wrapper followed as above, as taking its lock on
+    both branches, so an acquire on the failure branch of a `TryLock` re-take can give a
+    false order or nesting report.
 
 ## Method values
 

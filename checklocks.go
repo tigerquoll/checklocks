@@ -556,6 +556,10 @@ func run(pass *analysis.Pass) (any, error) {
 	// call site.
 	pc.synthesizeExcludes(state.SrcFuncs)
 
+	// Mark the annotated acquirers that take their locks only on success. This must
+	// precede the scan, which consults the facts at the edges after each call.
+	pc.deriveTryWraps(state.SrcFuncs)
+
 	// Scan all code looking for invalid accesses.
 	for _, fn := range state.SrcFuncs {
 		// Import function facts generated above.

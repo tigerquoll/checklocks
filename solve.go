@@ -243,6 +243,7 @@ type solver struct {
 // through values its loop defines; an edge into a cycle no back edge breaks, those succ defines.
 func (sv *solver) carry(block, succ *ssa.BasicBlock, ls *lockState) *lockState {
 	ls = sv.pc.resultEdge(sv.wc, block, succ, ls)
+	ls = sv.pc.tryWrapEdge(block, succ, ls)
 	ls = sv.pc.unlockNilEdge(block, succ, ls)
 	var dies map[*ssa.BasicBlock]bool
 	if succ.Dominates(block) {

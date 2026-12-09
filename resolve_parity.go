@@ -126,6 +126,27 @@ func (pc *passContext) dumpSynthFacts(fns []*ssa.Function) {
 	appendLines(path, lines)
 }
 
+// dumpTryWraps appends one line for each function of fns whose acquire holds only on success.
+func (pc *passContext) dumpTryWraps(fns []*ssa.Function) {
+	path := os.Getenv("CHECKLOCKS_SYNTH_DUMP")
+	if path == "" {
+		return
+	}
+	var lines []string
+	for _, fn := range fns {
+		obj, ok := fn.Object().(*types.Func)
+		if !ok {
+			continue
+		}
+		var lff lockFunctionFacts
+		if pc.pass.ImportObjectFact(obj, &lff) && lff.AcquireOnSuccess {
+			lines = append(lines, obj.FullName()+" AOS")
+		}
+	}
+	sort.Strings(lines)
+	appendLines(path, lines)
+}
+
 func dumpFieldList(fl fieldList) string {
 	var b strings.Builder
 	for _, e := range fl {

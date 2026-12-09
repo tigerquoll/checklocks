@@ -433,6 +433,10 @@ type lockFunctionFacts struct {
 	// acquires; zero if there is none.
 	UnlockFunc int
 
+	// AcquireOnSuccess means the body takes the locks the function acquires only on the
+	// paths that return the success value (true, or nil); see trywrap.go.
+	AcquireOnSuccess bool
+
 	// Ignore means this function has local analysis ignores.
 	//
 	// This is not used outside the local package.

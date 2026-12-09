@@ -1,0 +1,1465 @@
+// Copyright 2026 The checklocks Authors.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+// Annotated acquirers that take their lock only on success, and callers that test the result.
+
+package test
+
+import (
+	"errors"
+	"sync"
+
+	"github.com/tigerquoll/checklocks/test/crosspkg"
+)
+
+type trwT1E struct {
+	mu sync.Mutex
+	// +checklocks:mu
+	v     int
+	owned bool
+}
+
+func trwT1HandleConnecting(ep *trwT1E) {
+	if !ep.TryLock() {
+		return
+	}
+	ep.v++
+	ep.mu.Unlock()
+}
+
+func trwT1HandleListen(ep *trwT1E) {
+	if !ep.TryLock() {
+		return
+	}
+	defer ep.mu.Unlock()
+	ep.v++
+}
+
+func trwT1Positive(ep *trwT1E) {
+	if ep.TryLock() {
+		ep.v++
+		ep.mu.Unlock()
+	}
+}
+
+// +checklocksacquire:e.mu
+func (e *trwT1E) LockUser() {
+	for i := 0; i < 5; i++ {
+		if !e.TryLock() {
+			if e.owned {
+				e.mu.Lock()
+				return
+			}
+			continue
+		}
+		return
+	}
+	e.mu.Lock()
+}
+
+// +checklocksacquire:e.mu
+func (e *trwT1E) TryLock() bool {
+	return e.mu.TryLock() // +checklocksforce
+}
+
+type trwT2Err struct{ s string }
+
+func (e *trwT2Err) Error() string { return e.s }
+
+var trwT2EBUSY = &trwT2Err{"busy"} // +checklocksfail=may require checklocks annotation for mountMu, used with lock held 100% of the time
+
+type trwT2Dentry struct {
+	mu sync.Mutex
+	// +checklocks:mu
+	dead bool
+}
+
+type trwT2VFS struct {
+	mountMu sync.Mutex
+	// +checklocks:mountMu
+	mountpoints map[*trwT2Dentry]int
+}
+
+// +checklocksacquire:vfs.mountMu
+func (vfs *trwT2VFS) lockMounts() { vfs.mountMu.Lock() }
+
+// +checklocksrelease:vfs.mountMu
+func (vfs *trwT2VFS) unlockMounts() { vfs.mountMu.Unlock() }
+
+func trwT2Rmdir(vfs *trwT2VFS, d *trwT2Dentry) error {
+	if err := vfs.PrepareDeleteDentry(d); err != nil {
+		return err
+	}
+	vfs.CommitDeleteDentry(d)
+	return nil
+}
+
+func trwT2RmdirForced(vfs *trwT2VFS, d *trwT2Dentry) error {
+	if err := vfs.PrepareDeleteDentry(d); err != nil {
+		return err // +checklocksforce
+	}
+	d.dead = true
+	vfs.AbortDeleteDentry(d)
+	return nil
+}
+
+func trwT2RmdirEqNil(vfs *trwT2VFS, d *trwT2Dentry) {
+	if err := vfs.PrepareDeleteDentry(d); err == nil {
+		vfs.CommitDeleteDentry(d)
+	}
+}
+
+// +checklocksacquire:d.mu
+func (vfs *trwT2VFS) PrepareDeleteDentry(d *trwT2Dentry) error {
+	vfs.lockMounts()
+	defer vfs.unlockMounts()
+	if vfs.mountpoints[d] != 0 {
+		return trwT2EBUSY // +checklocksforce
+	}
+	d.mu.Lock()
+	return nil
+}
+
+// +checklocksrelease:d.mu
+func (vfs *trwT2VFS) AbortDeleteDentry(d *trwT2Dentry) { d.mu.Unlock() }
+
+// +checklocksrelease:d.mu
+func (vfs *trwT2VFS) CommitDeleteDentry(d *trwT2Dentry) {
+	d.dead = true
+	d.mu.Unlock()
+}
+
+type trwT3Err struct{ s string }
+
+func (e *trwT3Err) Error() string { return e.s }
+
+var trwT3EBUSY = &trwT3Err{"busy"} // +checklocksfail=may require checklocks annotation for mountMu, used with lock held 100% of the time
+
+type trwT3Dentry struct {
+	mu sync.Mutex
+	// +checklocks:mu
+	dead bool
+}
+
+type trwT3VFS struct {
+	mountMu sync.Mutex
+	// +checklocks:mountMu
+	mountpoints map[*trwT3Dentry]int
+}
+
+// +checklocksacquire:vfs.mountMu
+func (vfs *trwT3VFS) lockMounts() { vfs.mountMu.Lock() }
+
+// +checklocksrelease:vfs.mountMu
+func (vfs *trwT3VFS) unlockMounts() { vfs.mountMu.Unlock() }
+
+func trwT3Rename(vfs *trwT3VFS, from, to *trwT3Dentry) error {
+	if err := vfs.PrepareRenameDentry(from, to); err != nil {
+		return err
+	}
+	from.dead = true
+	vfs.AbortRenameDentry(from, to)
+	return nil
+}
+
+// +checklocksacquire:from.mu
+// +checklocksacquire:to.mu
+func (vfs *trwT3VFS) PrepareRenameDentry(from, to *trwT3Dentry) error {
+	vfs.lockMounts()
+	defer vfs.unlockMounts()
+	if vfs.mountpoints[from] != 0 {
+		return trwT3EBUSY // +checklocksforce
+	}
+	if to != nil {
+		if vfs.mountpoints[to] != 0 {
+			return trwT3EBUSY // +checklocksforce
+		}
+		to.mu.Lock()
+	}
+	from.mu.Lock()
+	return nil // +checklocksforce
+}
+
+// +checklocksrelease:from.mu
+// +checklocksrelease:to.mu
+func (vfs *trwT3VFS) AbortRenameDentry(from, to *trwT3Dentry) { // +checklocksfail=incompatible return states (first: &({param:to}.mu) exclusively, second: no locks held)
+	from.mu.Unlock()
+	if to != nil {
+		to.mu.Unlock()
+	}
+} // +checklocksfail=return with unexpected locks held (locks: &({param:to}.mu) exclusively)
+
+type trwT4Error interface{ String() string }
+
+type trwT4ErrT struct{}
+
+func (*trwT4ErrT) String() string { return "x" }
+
+type trwT4Ep struct {
+	mu sync.Mutex
+	// +checklocks:mu
+	v int
+}
+
+type trwT4Lctx struct{ fail bool }
+
+func trwT4NewEp() *trwT4Ep { return &trwT4Ep{} }
+
+func trwT4Handle(c *trwT4Lctx) trwT4Error {
+	n, err := c.create()
+	if err != nil {
+		return err
+	}
+	n.v++
+	n.mu.Unlock()
+	return nil
+}
+
+// +checklocksacquire:n.mu
+func (c *trwT4Lctx) create() (n *trwT4Ep, _ trwT4Error) { // +checklocksfail=incompatible return states (first: &({*ssa.Call:(*trwT4Lctx).create:t4}.mu) exclusively, second: no locks held)
+	if c.fail {
+		return nil, &trwT4ErrT{} // +checklocksignore
+	}
+	n = trwT4NewEp()
+	n.mu.Lock()
+	return n, nil
+}
+
+func trwT5Rmdir(vfs *crosspkg.TrwT5VFS, d *crosspkg.TrwT5Dentry) error {
+	if err := vfs.PrepareDeleteDentry(d); err != nil {
+		return err
+	}
+	vfs.CommitDeleteDentry(d)
+	return nil
+}
+
+func trwT5Try(e *crosspkg.TrwT5E) {
+	if !e.TryLock() {
+		return
+	}
+	e.V++
+	e.Mu.Unlock()
+}
+
+func trwT5LeakBoth(e *crosspkg.TrwT5E) { // +checklocksfail=incompatible return states (first: &({param:e}.Mu) exclusively, second: no locks held)
+	if !e.LockBoth() {
+		return // +checklocksfail=return with unexpected locks held (locks: &({param:e}.Mu) exclusively)
+	}
+	e.Mu.Unlock()
+}
+
+type trwA1Err struct{ s string }
+
+func (e *trwA1Err) Error() string { return e.s }
+
+var trwA1EDIRTY = &trwA1Err{"dirty"} // +checklocksfail=may require checklocks annotation for mu, used with lock held 100% of the time
+
+type trwA1T struct {
+	mu sync.Mutex
+	// +checklocks:mu
+	v int
+	// +checklocks:mu
+	dirty bool
+}
+
+// +checklocksacquire:t.mu
+func (t *trwA1T) lockCheck() bool {
+	t.mu.Lock()
+	return t.dirty
+}
+
+func trwA1UnlockBoth(t *trwA1T) {
+	if !t.lockCheck() {
+		t.mu.Unlock()
+		return
+	}
+	t.v++
+	t.mu.Unlock()
+}
+
+func trwA1LeakOnFalse(t *trwA1T) { // +checklocksfail=incompatible return states (first: &({param:t}.mu) exclusively, second: no locks held)
+	if !t.lockCheck() {
+		return // +checklocksfail=return with unexpected locks held (locks: &({param:t}.mu) exclusively)
+	}
+	t.v++
+	t.mu.Unlock()
+}
+
+// +checklocksacquire:t.mu
+func (t *trwA1T) lockErr() error {
+	t.mu.Lock()
+	if t.dirty {
+		return trwA1EDIRTY
+	}
+	return nil
+}
+
+func trwA1LeakOnErr(t *trwA1T) error { // +checklocksfail=incompatible return states (first: &({param:t}.mu) exclusively, second: no locks held)
+	if err := t.lockErr(); err != nil {
+		return err // +checklocksfail=return with unexpected locks held (locks: &({param:t}.mu) exclusively)
+	}
+	t.mu.Unlock()
+	return nil
+}
+
+type trwA2T struct {
+	mu sync.Mutex
+	// +checklocks:mu
+	v  int
+	ok bool
+}
+
+// +checklocksacquire:t.mu
+func (t *trwA2T) inverted() bool {
+	if t.ok {
+		return true // +checklocksforce
+	}
+	t.mu.Lock()
+	return false
+}
+
+func trwA2UseInverted(t *trwA2T) { // +checklocksfail=incompatible return states (first: &({param:t}.mu) exclusively, second: no locks held)
+	if !t.inverted() {
+		t.v++
+		t.mu.Unlock()
+	}
+} // +checklocksfail=return with unexpected locks held (locks: &({param:t}.mu) exclusively)
+
+type trwA7E struct {
+	mu sync.Mutex
+	// +checklocks:mu
+	v int
+}
+
+// +checklocksacquire:e.mu
+func (e *trwA7E) TryLock() bool {
+	return e.mu.TryLock() // +checklocksforce
+}
+
+func trwA7CallerHolds(ep *trwA7E) {
+	ep.mu.Lock()
+	if !ep.TryLock() { // +checklocksfail=attempt to acquire e.mu (&({param:ep}.mu)), but already held (locks: &({param:ep}.mu) exclusively)
+		ep.v++
+		ep.mu.Unlock()
+		return
+	}
+	ep.mu.Unlock()
+}
+
+func trwA7InLoop(ep *trwA7E) {
+	for i := 0; i < 3; i++ {
+		if ep.TryLock() { // +checklocksfail=attempt to acquire e.mu (&({param:ep}.mu)), but already held (locks: &({param:ep}.mu) exclusively)
+			ep.v++
+		}
+	}
+	ep.mu.Unlock() // +checklocksfail=&({param:ep}.mu) already unlocked or locked differently (locks: no locks held)
+}
+
+type trwA8Err struct{ s string }
+
+func (e *trwA8Err) Error() string { return e.s }
+
+var trwA8ECLOSED = &trwA8Err{"closed"}
+
+type trwA8T struct {
+	mu sync.Mutex
+	// +checklocks:mu
+	v int
+	// +checklocks:mu
+	closed bool
+}
+
+// +checklocksacquire:t.mu
+func (t *trwA8T) lockIfOpen() bool {
+	t.mu.Lock()
+	if t.closed {
+		t.mu.Unlock()
+		return false // +checklocksforce
+	}
+	return true
+}
+
+func trwA8UseOpen(t *trwA8T) {
+	if !t.lockIfOpen() {
+		return
+	}
+	t.v++
+	t.mu.Unlock()
+}
+
+// +checklocksacquire:t.mu
+func (t *trwA8T) lockOpenErr() error {
+	t.mu.Lock()
+	if t.closed {
+		t.mu.Unlock()
+		return trwA8ECLOSED // +checklocksforce
+	}
+	return nil
+}
+
+func trwA8UseOpenErr(t *trwA8T) error {
+	if err := t.lockOpenErr(); err != nil {
+		return err
+	}
+	t.v++
+	t.mu.Unlock()
+	return nil
+}
+
+// +checklocksacquire:t.mu
+func (t *trwA8T) spinTry() bool {
+	for i := 0; i < 3; i++ {
+		if t.mu.TryLock() {
+			return true
+		}
+	}
+	return false // +checklocksforce
+}
+
+func trwA8UseSpin(t *trwA8T) {
+	if t.spinTry() {
+		t.v++
+		t.mu.Unlock()
+	}
+}
+
+// +checklocksacquire:t.mu
+func (t *trwA8T) literalLock() bool {
+	if t.v > 0 { // +checklocksfail=invalid field access, mu (&({param:t}.mu)) must be locked when accessing v (locks: no locks held)
+		func() { t.mu.Lock() }() // +checklocksfail=return with unexpected locks held (locks: &({param:t}.mu) exclusively)
+		return false             // +checklocksforce
+	}
+	t.mu.Lock()
+	return true
+}
+
+func trwA8UseLiteral(t *trwA8T) { // +checklocksfail=incompatible return states (first: &({param:t}.mu) exclusively, second: no locks held)
+	if !t.literalLock() {
+		return // +checklocksfail=return with unexpected locks held (locks: &({param:t}.mu) exclusively)
+	}
+	t.mu.Unlock()
+}
+
+type trwA9T struct {
+	mu sync.Mutex
+	// +checklocks:mu
+	v int
+}
+
+var trwA9ErrX = errors.New("x") // +checklocksfail=may require checklocks annotation for mu, used with lock held 100% of the time
+
+// +checklocksacquire:a.mu
+func trwA9Pick(a, b *trwA9T, c bool) error {
+	p := b
+	if c {
+		p = a
+	}
+	p.mu.Lock()
+	if c {
+		return nil // +checklocksforce +checklocksfail=return with unexpected locks held (locks: &({*ssa.Phi:trwA9Pick:t0}.mu) exclusively,&({param:a}.mu) exclusively)
+	}
+	return trwA9ErrX // +checklocksforce +checklocksfail=return with unexpected locks held (locks: &({*ssa.Phi:trwA9Pick:t0}.mu) exclusively,&({param:a}.mu) exclusively)
+}
+
+// +checklocksacquire:a.mu
+func trwA9Other(a, b *trwA9T) error { // +checklocksfail=incompatible return states (first: &({param:a}.mu) exclusively, second: &({param:a}.mu) exclusively,&({param:b}.mu) exclusively)
+	if a != b {
+		a.mu.Lock()
+		return nil
+	}
+	b.mu.Lock()
+	return trwA9ErrX // +checklocksforce +checklocksfail=return with unexpected locks held (locks: &({param:a}.mu) exclusively,&({param:b}.mu) exclusively)
+}
+
+func trwA9CallPick(a, b *trwA9T, c bool) { // +checklocksfail=incompatible return states (first: &({param:a}.mu) exclusively, second: no locks held)
+	if err := trwA9Pick(a, b, c); err != nil {
+		return // +checklocksfail=return with unexpected locks held (locks: &({param:a}.mu) exclusively)
+	}
+	a.v++
+	a.mu.Unlock()
+}
+
+func trwA9CallOther(a *trwA9T) { // +checklocksfail=incompatible return states (first: &({param:a}.mu) exclusively, second: no locks held)
+	if err := trwA9Other(a, a); err != nil {
+		return // +checklocksfail=return with unexpected locks held (locks: &({param:a}.mu) exclusively)
+	}
+	a.v++
+	a.mu.Unlock()
+}
+
+type trwKillaliasT struct {
+	mu sync.Mutex
+	// +checklocks:mu
+	v int
+}
+
+func trwKillaliasSink(**trwKillaliasT) {}
+
+// +checklocksacquire:t.mu
+func trwKillaliasTryKill(t, u *trwKillaliasT, fast bool) bool {
+	if fast {
+		t.mu.Lock()
+		return true
+	}
+	x := u
+	trwKillaliasSink(&x)
+	x.mu.Lock()
+	x = t
+	x.mu.Lock()
+	x = u
+	x.mu.Unlock()
+	return false
+}
+
+func trwKillaliasCallKill(t, u *trwKillaliasT) { // +checklocksfail=incompatible return states (first: &({param:t}.mu) exclusively, second: no locks held)
+	if !trwKillaliasTryKill(t, u, false) {
+		return // +checklocksfail=return with unexpected locks held (locks: &({param:t}.mu) exclusively)
+	}
+	t.v++
+	t.mu.Unlock()
+}
+
+type trwLoopkillT struct {
+	mu sync.Mutex
+	// +checklocks:mu
+	v int
+}
+
+// +checklocksacquire:t.mu
+func trwLoopkillTryLoop(t *trwLoopkillT, xs []*trwLoopkillT, fast bool) bool { // +checklocksfail=incompatible return states (first: &({param:t}.mu) exclusively, second: no locks held)
+	if fast {
+		t.mu.Lock()
+		return true
+	}
+	for i := 0; ; i++ {
+		x := xs[i]
+		x.mu.Lock()
+		if x == t {
+			continue
+		}
+		x.mu.Unlock()
+		if i == len(xs)-1 {
+			return false // +checklocksfail=lock t.mu (&({param:t}.mu)) not held exclusively (locks: no locks held)
+		}
+	}
+}
+
+func trwLoopkillCallLoop(t *trwLoopkillT, xs []*trwLoopkillT) { // +checklocksfail=incompatible return states (first: &({param:t}.mu) exclusively, second: no locks held)
+	if !trwLoopkillTryLoop(t, xs, false) {
+		return // +checklocksfail=return with unexpected locks held (locks: &({param:t}.mu) exclusively)
+	}
+	t.v++
+	t.mu.Unlock()
+}
+
+type trwGotoT struct {
+	mu sync.Mutex
+	// +checklocks:mu
+	v int
+}
+
+// +checklocksacquire:t.mu
+func trwGotoTryGoto(t *trwGotoT, n int) bool { // +checklocksfail=incompatible return states (first: &({param:t}.mu) exclusively, second: no locks held)
+	i := 0
+top:
+	if i == n {
+		t.mu.Lock()
+		return true
+	}
+	if i > 5 {
+		goto fail
+	}
+	i++
+	goto top
+fail:
+	return false // +checklocksfail=lock t.mu (&({param:t}.mu)) not held exclusively (locks: no locks held)
+}
+
+// +checklocksacquire:t.mu
+func trwGotoTryIrr(t *trwGotoT, xs []*trwGotoT, odd bool) bool { // +checklocksfail=incompatible return states (first: &(*(&({param:xs}[{*ssa.Phi:trwGotoTryIrr:t2}])).mu) exclusively,&({param:t}.mu) exclusively, second: &({param:t}.mu) exclusively)
+	i := 0
+	if odd {
+		goto b
+	}
+a:
+	xs[i].mu.Lock()
+	if xs[i] == t {
+		i++
+		goto b
+	}
+	xs[i].mu.Unlock()
+	if i == len(xs)-1 {
+		return false // +checklocksfail=lock t.mu (&({param:t}.mu)) not held exclusively (locks: no locks held)
+	}
+	i++
+b:
+	if i > 100 {
+		t.mu.Lock()
+		return true // +checklocksfail=return with unexpected locks held (locks: &(*(&({param:xs}[{*ssa.Phi:trwGotoTryIrr:t2}])).mu) exclusively,&({param:t}.mu) exclusively)
+	}
+	goto a
+}
+
+func trwGotoCallGoto(t *trwGotoT) {
+	if !trwGotoTryGoto(t, 3) {
+		return
+	}
+	t.v++
+	t.mu.Unlock()
+}
+
+func trwGotoCallIrr(t *trwGotoT, xs []*trwGotoT) { // +checklocksfail=incompatible return states (first: &({param:t}.mu) exclusively, second: no locks held)
+	if !trwGotoTryIrr(t, xs, false) {
+		return // +checklocksfail=return with unexpected locks held (locks: &({param:t}.mu) exclusively)
+	}
+	t.v++
+	t.mu.Unlock()
+}
+
+type trwPhimakerT struct {
+	mu sync.Mutex
+	// +checklocks:mu
+	v int
+}
+
+// +checklocksacquire:t.mu
+func trwPhimakerTryPhi(t *trwPhimakerT, c, fast bool) bool { // +checklocksfail=incompatible return states (first: &({param:t}.mu) exclusively, second: no locks held)
+	if fast {
+		t.mu.Lock()
+		return true
+	}
+	f := func() {}
+	if c {
+		f = func() { t.mu.Lock() } // +checklocksfail=return with unexpected locks held (locks: &({freevar:t}.mu) exclusively)|return with unexpected locks held (locks: &({param:t}.mu) exclusively)
+	}
+	f()
+	return false // +checklocksfail=lock t.mu (&({param:t}.mu)) not held exclusively (locks: no locks held)
+}
+
+// +checklocksacquire:t.mu
+func trwPhimakerTryBound(t *trwPhimakerT, c, fast bool) bool { // +checklocksfail=incompatible return states (first: &({param:t}.mu) exclusively, second: no locks held)
+	if fast {
+		t.mu.Lock()
+		return true
+	}
+	f := t.mu.Unlock
+	if c {
+		f = t.mu.Lock
+	}
+	f()          // +checklocksfail=&({param:t}.mu) already unlocked or locked differently (locks: no locks held)
+	return false // +checklocksfail=lock t.mu (&({param:t}.mu)) not held exclusively (locks: no locks held)
+}
+
+func trwPhimakerCallPhi(t *trwPhimakerT, c bool) { // +checklocksfail=incompatible return states (first: &({param:t}.mu) exclusively, second: no locks held)
+	if !trwPhimakerTryPhi(t, c, false) {
+		return // +checklocksfail=return with unexpected locks held (locks: &({param:t}.mu) exclusively)
+	}
+	t.v++
+	t.mu.Unlock()
+}
+
+func trwPhimakerCallBound(t *trwPhimakerT, c bool) { // +checklocksfail=incompatible return states (first: &({param:t}.mu) exclusively, second: no locks held)
+	if !trwPhimakerTryBound(t, c, false) {
+		return // +checklocksfail=return with unexpected locks held (locks: &({param:t}.mu) exclusively)
+	}
+	t.v++
+	t.mu.Unlock()
+}
+
+type trwDyncallT struct {
+	mu sync.Mutex
+	// +checklocks:mu
+	v int
+}
+
+// +checklocksacquire:t.mu
+func trwDyncallTryCB(t *trwDyncallT, cb func(), fast bool) bool { // +checklocksfail=incompatible return states (first: &({param:t}.mu) exclusively, second: no locks held)
+	if fast {
+		t.mu.Lock()
+		return true
+	}
+	cb()
+	return false // +checklocksfail=lock t.mu (&({param:t}.mu)) not held exclusively (locks: no locks held)
+}
+
+// +checklocksignore
+func trwDyncallGrab(t *trwDyncallT) { t.mu.Lock() }
+
+// +checklocksacquire:t.mu
+func trwDyncallTryHelper(t *trwDyncallT, fast bool) bool { // +checklocksfail=incompatible return states (first: &({param:t}.mu) exclusively, second: no locks held)
+	if fast {
+		t.mu.Lock()
+		return true
+	}
+	trwDyncallGrab(t)
+	return false // +checklocksfail=lock t.mu (&({param:t}.mu)) not held exclusively (locks: no locks held)
+}
+
+func trwDyncallCallCB(t *trwDyncallT) { // +checklocksfail=incompatible return states (first: &({param:t}.mu) exclusively, second: no locks held)
+	if !trwDyncallTryCB(t, func() { t.mu.Lock() }, false) { // +checklocksfail=return with unexpected locks held (locks: &({freevar:t}.mu) exclusively)
+		return // +checklocksfail=return with unexpected locks held (locks: &({param:t}.mu) exclusively)
+	}
+	t.v++
+	t.mu.Unlock()
+}
+
+func trwDyncallCallHelper(t *trwDyncallT) { // +checklocksfail=incompatible return states (first: &({param:t}.mu) exclusively, second: no locks held)
+	if !trwDyncallTryHelper(t, false) {
+		return // +checklocksfail=return with unexpected locks held (locks: &({param:t}.mu) exclusively)
+	}
+	t.v++
+	t.mu.Unlock()
+}
+
+type trwFieldaliasT struct {
+	mu sync.Mutex
+	// +checklocks:mu
+	v int
+}
+
+type trwFieldaliasU struct {
+	mu sync.Mutex
+	v  int
+}
+
+// +checklocksacquire:t.mu
+func trwFieldaliasTryConv(t *trwFieldaliasT, u *trwFieldaliasU, fast bool) bool { // +checklocksfail=incompatible return states (first: &({param:t}.mu) exclusively, second: &({param:u}.mu) exclusively)
+	if fast {
+		t.mu.Lock()
+		return true
+	}
+	u.mu.Lock()
+	return false // +checklocksfail=lock t.mu (&({param:t}.mu)) not held exclusively (locks: &({param:u}.mu) exclusively)
+}
+
+func trwFieldaliasCallConv(t *trwFieldaliasT) { // +checklocksfail=incompatible return states (first: &({param:t}.mu) exclusively, second: no locks held)
+	if !trwFieldaliasTryConv(t, (*trwFieldaliasU)(t), false) {
+		return // +checklocksfail=return with unexpected locks held (locks: &({param:t}.mu) exclusively)
+	}
+	t.v++
+	t.mu.Unlock()
+}
+
+type trwMultilockT struct {
+	mu sync.Mutex
+	// +checklocks:mu
+	v int
+}
+
+// +checklocksacquire:a.mu
+// +checklocksacquire:b.mu
+func trwMultilockTryHalf(a, b *trwMultilockT) bool {
+	a.mu.Lock()
+	if !b.mu.TryLock() {
+		return false // +checklocksforce
+	}
+	return true
+}
+
+// +checklocksacquire:a.mu
+// +checklocksacquire:b.mu
+func trwMultilockTryBoth(a, b *trwMultilockT) bool { // +checklocksfail=incompatible return states (first: &({param:a}.mu) exclusively,&({param:b}.mu) exclusively, second: no locks held)
+	a.mu.Lock()
+	if !b.mu.TryLock() {
+		a.mu.Unlock()
+		return false // +checklocksfail=lock a.mu (&({param:a}.mu)) not held exclusively (locks: no locks held)|lock b.mu (&({param:b}.mu)) not held exclusively (locks: no locks held)
+	}
+	return true
+}
+
+// +checklocksacquire:a.mu
+// +checklocksacquire:b.mu
+func trwMultilockTryPartial(a, b *trwMultilockT, c bool) bool { // +checklocksfail=incompatible return states (first: &({param:a}.mu) exclusively, second: &({param:a}.mu) exclusively,&({param:b}.mu) exclusively)
+	if c {
+		a.mu.Lock()
+		return true // +checklocksfail=lock b.mu (&({param:b}.mu)) not held exclusively (locks: &({param:a}.mu) exclusively)
+	}
+	if !a.mu.TryLock() {
+		return false // +checklocksfail=lock a.mu (&({param:a}.mu)) not held exclusively (locks: no locks held)|lock b.mu (&({param:b}.mu)) not held exclusively (locks: no locks held)
+	}
+	b.mu.Lock()
+	return true
+}
+
+func trwMultilockCallHalf(a, b *trwMultilockT) { // +checklocksfail=incompatible return states (first: &({param:a}.mu) exclusively,&({param:b}.mu) exclusively, second: no locks held)
+	if !trwMultilockTryHalf(a, b) {
+		return // +checklocksfail=return with unexpected locks held (locks: &({param:a}.mu) exclusively,&({param:b}.mu) exclusively)
+	}
+	a.v++
+	b.mu.Unlock()
+	a.mu.Unlock()
+}
+
+func trwMultilockCallBoth(a, b *trwMultilockT) {
+	if !trwMultilockTryBoth(a, b) {
+		return
+	}
+	a.v++
+	b.mu.Unlock()
+	a.mu.Unlock()
+}
+
+func trwMultilockCallSame(x *trwMultilockT) {
+	if !trwMultilockTryBoth(x, x) { // +checklocksfail=attempt to acquire b.mu (&({param:x}.mu)), but already held (locks: &({param:x}.mu) exclusively)
+		return
+	}
+	x.v++
+	x.mu.Unlock()
+}
+
+func trwMultilockCallPartial(a, b *trwMultilockT, c bool) {
+	if !trwMultilockTryPartial(a, b, c) {
+		return
+	}
+	b.mu.Unlock()
+	a.mu.Unlock()
+}
+
+type trwNamedresT struct {
+	mu sync.Mutex
+	o  sync.Mutex
+	// +checklocks:mu
+	v int
+}
+
+var trwNamedresErrX = errors.New("x")
+
+func trwNamedresWrapErr(p *error, c bool) {
+	if c {
+		*p = trwNamedresErrX
+	}
+}
+
+// +checklocksacquire:t.mu
+func trwNamedresTryAddr(t *trwNamedresT, c bool) (err error) {
+	defer trwNamedresWrapErr(&err, c)
+	t.mu.Lock()
+	return nil
+}
+
+// +checklocksacquire:t.mu
+func trwNamedresTryDeferRelease(t *trwNamedresT, c bool) (ok bool) { // +checklocksfail=incompatible return states (first: &({param:t}.mu) exclusively, second: no locks held)
+	t.o.Lock()
+	defer t.o.Unlock()
+	if c {
+		return false // +checklocksfail=lock t.mu (&({param:t}.mu)) not held exclusively (locks: no locks held)
+	}
+	t.mu.Lock()
+	return true
+}
+
+// +checklocksacquire:t.mu
+func trwNamedresTryClosure(t *trwNamedresT, c bool) (ok bool) {
+	defer func() {
+		if c {
+			ok = false
+		}
+	}()
+	t.mu.Lock()
+	return true
+}
+
+func trwNamedresNote() {}
+
+// +checklocksacquire:t.mu
+func trwNamedresTryBare(t *trwNamedresT, c bool) (ok bool) { // +checklocksfail=incompatible return states (first: &({param:t}.mu) exclusively, second: no locks held)
+	defer trwNamedresNote()
+	if c {
+		t.mu.Lock()
+		ok = true
+		return
+	}
+	return // +checklocksfail=lock t.mu (&({param:t}.mu)) not held exclusively (locks: no locks held)
+}
+
+func trwNamedresCallAddr(t *trwNamedresT, c bool) { // +checklocksfail=incompatible return states (first: &({param:t}.mu) exclusively, second: no locks held)
+	if err := trwNamedresTryAddr(t, c); err != nil {
+		return // +checklocksfail=return with unexpected locks held (locks: &({param:t}.mu) exclusively)
+	}
+	t.v++
+	t.mu.Unlock()
+}
+
+func trwNamedresCallDeferRelease(t *trwNamedresT, c bool) {
+	if !trwNamedresTryDeferRelease(t, c) {
+		return
+	}
+	t.v++
+	t.mu.Unlock()
+}
+
+func trwNamedresCallClosure(t *trwNamedresT, c bool) { // +checklocksfail=incompatible return states (first: &({param:t}.mu) exclusively, second: no locks held)
+	if !trwNamedresTryClosure(t, c) {
+		return // +checklocksfail=return with unexpected locks held (locks: &({param:t}.mu) exclusively)
+	}
+	t.v++
+	t.mu.Unlock()
+}
+
+func trwNamedresCallBare(t *trwNamedresT, c bool) {
+	if !trwNamedresTryBare(t, c) {
+		return
+	}
+	t.v++
+	t.mu.Unlock()
+}
+
+type trwRecoverT struct {
+	mu sync.Mutex
+	// +checklocks:mu
+	v int
+}
+
+func trwRecoverRec() { recover() }
+
+func trwRecoverMayPanic() {}
+
+// +checklocksacquire:t.mu
+func trwRecoverTryRec(t *trwRecoverT, c bool) (ok bool) { // +checklocksfail=incompatible return states (first: &({param:t}.mu) exclusively, second: no locks held)
+	defer trwRecoverRec()
+	if c {
+		return false // +checklocksfail=lock t.mu (&({param:t}.mu)) not held exclusively (locks: no locks held)
+	}
+	t.mu.Lock()
+	trwRecoverMayPanic()
+	return true
+}
+
+// +checklocksacquire:t.mu
+func trwRecoverTryRecLit(t *trwRecoverT, c bool) (ok bool) { // +checklocksfail=incompatible return states (first: &({param:t}.mu) exclusively, second: no locks held)
+	defer func() { recover() }()
+	if c {
+		return false // +checklocksfail=lock t.mu (&({param:t}.mu)) not held exclusively (locks: no locks held)
+	}
+	t.mu.Lock()
+	trwRecoverMayPanic()
+	return true
+}
+
+func trwRecoverCallRec(t *trwRecoverT, c bool) { // +checklocksfail=incompatible return states (first: &({param:t}.mu) exclusively, second: no locks held)
+	if !trwRecoverTryRec(t, c) {
+		return // +checklocksfail=return with unexpected locks held (locks: &({param:t}.mu) exclusively)
+	}
+	t.v++
+	t.mu.Unlock()
+}
+
+func trwRecoverCallRecLit(t *trwRecoverT, c bool) { // +checklocksfail=incompatible return states (first: &({param:t}.mu) exclusively, second: no locks held)
+	if !trwRecoverTryRecLit(t, c) {
+		return // +checklocksfail=return with unexpected locks held (locks: &({param:t}.mu) exclusively)
+	}
+	t.v++
+	t.mu.Unlock()
+}
+
+type trwIfshapesT struct {
+	mu sync.Mutex
+	// +checklocks:mu
+	v int
+}
+
+var trwIfshapesErrX = errors.New("x")
+
+// +checklocksacquire:t.mu
+func trwIfshapesTry(t *trwIfshapesT) bool { return t.mu.TryLock() } // +checklocksfail=lock t.mu (&({param:t}.mu)) not held exclusively (locks: no locks held)
+
+// +checklocksacquire:t.mu
+func trwIfshapesPrep(t *trwIfshapesT, c bool) error { // +checklocksfail=incompatible return states (first: &({param:t}.mu) exclusively, second: no locks held)
+	if c {
+		return trwIfshapesErrX // +checklocksfail=lock t.mu (&({param:t}.mu)) not held exclusively (locks: no locks held)
+	}
+	t.mu.Lock()
+	return nil
+}
+
+// +checklocksacquire:t.mu
+func trwIfshapesTry2(t *trwIfshapesT) (int, bool) { // +checklocksfail=incompatible return states (first: &({param:t}.mu) exclusively, second: no locks held)
+	if !t.mu.TryLock() {
+		return 0, false // +checklocksfail=lock t.mu (&({param:t}.mu)) not held exclusively (locks: no locks held)
+	}
+	return 1, true
+}
+
+func trwIfshapesUse(bool) {}
+
+func trwIfshapesS01Not(t *trwIfshapesT) {
+	if !trwIfshapesTry(t) {
+		return
+	}
+	t.v++
+	t.mu.Unlock()
+}
+func trwIfshapesS02Pos(t *trwIfshapesT) {
+	if trwIfshapesTry(t) {
+		t.v++
+		t.mu.Unlock()
+	}
+}
+func trwIfshapesS03Var(t *trwIfshapesT) {
+	ok := trwIfshapesTry(t)
+	if !ok {
+		return
+	}
+	t.v++
+	t.mu.Unlock()
+}
+func trwIfshapesS04EqF(t *trwIfshapesT) { // +checklocksfail=incompatible return states (first: &({param:t}.mu) exclusively, second: no locks held)
+	if trwIfshapesTry(t) == false {
+		return // +checklocksfail=return with unexpected locks held (locks: &({param:t}.mu) exclusively)
+	}
+	t.v++
+	t.mu.Unlock()
+}
+func trwIfshapesS05Used(t *trwIfshapesT) { // +checklocksfail=incompatible return states (first: &({param:t}.mu) exclusively, second: no locks held)
+	ok := trwIfshapesTry(t)
+	trwIfshapesUse(ok)
+	if !ok {
+		return // +checklocksfail=return with unexpected locks held (locks: &({param:t}.mu) exclusively)
+	}
+	t.v++
+	t.mu.Unlock()
+}
+func trwIfshapesS06AndC(t *trwIfshapesT, c bool) { // +checklocksfail=incompatible return states (first: &({param:t}.mu) exclusively, second: no locks held)
+	if trwIfshapesTry(t) && c {
+		t.v++
+		t.mu.Unlock()
+		return
+	}
+	return // +checklocksfail=return with unexpected locks held (locks: &({param:t}.mu) exclusively)
+}
+func trwIfshapesS07CAnd(t *trwIfshapesT, c bool) {
+	if c && trwIfshapesTry(t) {
+		t.v++
+		t.mu.Unlock()
+	}
+}
+func trwIfshapesS08Or(t *trwIfshapesT, c bool) { // +checklocksfail=incompatible return states (first: &({param:t}.mu) exclusively, second: no locks held)
+	if trwIfshapesTry(t) || c {
+		t.v++ // +checklocksfail=invalid field access, mu (&({param:t}.mu)) must be locked when accessing v (locks: no locks held)
+	}
+} // +checklocksfail=return with unexpected locks held (locks: &({param:t}.mu) exclusively)
+func trwIfshapesS09NotOr(t *trwIfshapesT, c bool) { // +checklocksfail=incompatible return states (first: &({param:t}.mu) exclusively, second: no locks held)
+	if !trwIfshapesTry(t) || c {
+		return // +checklocksfail=return with unexpected locks held (locks: &({param:t}.mu) exclusively)
+	}
+	t.v++
+	t.mu.Unlock()
+}
+func trwIfshapesS10ErrNe(t *trwIfshapesT, c bool) {
+	if err := trwIfshapesPrep(t, c); err != nil {
+		return
+	}
+	t.v++
+	t.mu.Unlock()
+}
+func trwIfshapesS11ErrEq(t *trwIfshapesT, c bool) {
+	if err := trwIfshapesPrep(t, c); err == nil {
+		t.v++
+		t.mu.Unlock()
+	}
+}
+func trwIfshapesS12ErrAnd(t *trwIfshapesT, c bool) { // +checklocksfail=incompatible return states (first: &({param:t}.mu) exclusively, second: no locks held)
+	if err := trwIfshapesPrep(t, c); err != nil && !errors.Is(err, trwIfshapesErrX) {
+		return
+	}
+	t.v++ // +checklocksfail=invalid field access, mu (&({param:t}.mu)) must be locked when accessing v (locks: no locks held)
+} // +checklocksfail=return with unexpected locks held (locks: &({param:t}.mu) exclusively)
+func trwIfshapesS13Tuple(t *trwIfshapesT) { // +checklocksfail=incompatible return states (first: &({param:t}.mu) exclusively, second: no locks held)
+	if _, ok := trwIfshapesTry2(t); !ok {
+		return // +checklocksfail=return with unexpected locks held (locks: &({param:t}.mu) exclusively)
+	}
+	t.v++
+	t.mu.Unlock()
+}
+func trwIfshapesS14Switch(t *trwIfshapesT) {
+	switch {
+	case trwIfshapesTry(t):
+		t.v++
+		t.mu.Unlock()
+	}
+}
+func trwIfshapesS15Spin(t *trwIfshapesT) {
+	for !trwIfshapesTry(t) {
+	}
+	t.v++
+	t.mu.Unlock()
+}
+func trwIfshapesS16Two(a, b *trwIfshapesT) { // +checklocksfail=incompatible return states (first: &({param:a}.mu) exclusively, second: no locks held)
+	if trwIfshapesTry(a) && trwIfshapesTry(b) {
+		a.v++
+		b.v++
+		b.mu.Unlock()
+		a.mu.Unlock()
+	}
+} // +checklocksfail=return with unexpected locks held (locks: &({param:a}.mu) exclusively)
+func trwIfshapesS17Again(t *trwIfshapesT) {
+	ok := trwIfshapesTry(t)
+	if ok {
+		t.v++
+	}
+	if ok {
+		t.mu.Unlock()
+	}
+}
+func trwIfshapesS18Late(t *trwIfshapesT) {
+	if !trwIfshapesTry(t) {
+		trwIfshapesUse(false)
+	}
+	t.mu.Unlock() // +checklocksfail=&({param:t}.mu) already unlocked or locked differently (locks: no locks held)
+}
+
+type trwGenericS[E any] struct {
+	mu sync.Mutex
+	// +checklocks:mu
+	v E
+}
+
+// +checklocksacquire:s.mu
+func (s *trwGenericS[E]) TryLock() bool {
+	return s.mu.TryLock() // +checklocksfail=lock s.mu (&({param:s}.mu)) not held exclusively (locks: no locks held)
+}
+
+// +checklocksacquire:s.mu
+func (s *trwGenericS[E]) TryLeak(c bool) bool {
+	s.mu.Lock()
+	if c {
+		return false // +checklocksforce
+	}
+	return true
+}
+
+type trwGenericT struct {
+	mu sync.Mutex
+	// +checklocks:mu
+	v int
+}
+
+// +checklocksacquire:t.mu
+func trwGenericTryG[E any](t *trwGenericT, e E, c bool) bool { // +checklocksfail=incompatible return states (first: &({param:t}.mu) exclusively, second: no locks held)
+	if c {
+		return false // +checklocksfail=lock t.mu (&({param:t}.mu)) not held exclusively (locks: no locks held)
+	}
+	t.mu.Lock()
+	return true
+}
+
+// +checklocksacquire:t.mu
+func trwGenericTryR[R interface{ *int | *string }](t *trwGenericT, bad R, c bool) R { // +checklocksfail=incompatible return states (first: &({param:t}.mu) exclusively, second: no locks held)
+	if c {
+		return bad // +checklocksfail=lock t.mu (&({param:t}.mu)) not held exclusively (locks: no locks held)
+	}
+	t.mu.Lock()
+	var zero R
+	return zero
+}
+
+func trwGenericCallS(s *trwGenericS[int]) {
+	if !s.TryLock() {
+		return
+	}
+	s.v++
+	s.mu.Unlock()
+}
+
+func trwGenericCallLeak(s *trwGenericS[int], c bool) { // +checklocksfail=incompatible return states (first: &({param:s}.mu) exclusively, second: no locks held)
+	if !s.TryLeak(c) {
+		return // +checklocksfail=return with unexpected locks held (locks: &({param:s}.mu) exclusively)
+	}
+	s.v++
+	s.mu.Unlock()
+}
+
+func trwGenericCallG(t *trwGenericT, c bool) {
+	if !trwGenericTryG(t, 1, c) {
+		return
+	}
+	t.v++
+	t.mu.Unlock()
+}
+
+func trwGenericCallR(t *trwGenericT, bad *int, c bool) {
+	if p := trwGenericTryR(t, bad, c); p != nil {
+		return
+	}
+	t.v++
+	t.mu.Unlock()
+}
+
+func trwXpkgCallTry(t *crosspkg.TrwXpkgT) {
+	if !crosspkg.TrwXpkgTry(t) {
+		return
+	}
+	t.V++
+	t.Mu.Unlock()
+}
+
+func trwXpkgCallKill(t, u *crosspkg.TrwXpkgT) { // +checklocksfail=incompatible return states (first: &({param:t}.Mu) exclusively, second: no locks held)
+	if !crosspkg.TrwXpkgTryKill(t, u, false) {
+		return // +checklocksfail=return with unexpected locks held (locks: &({param:t}.Mu) exclusively)
+	}
+	t.V++
+	t.Mu.Unlock()
+}
+
+func trwXpkgCallG(g *crosspkg.TrwXpkgG[int]) {
+	if !g.Try() {
+		return
+	}
+	g.V++
+	g.Mu.Unlock()
+}
+
+type trwA3E struct {
+	mu sync.Mutex
+	// +checklocks:mu
+	v      int
+	closed bool
+}
+
+// +checklocksacquire:e.mu
+func (e *trwA3E) TryLock() bool {
+	return e.mu.TryLock() // +checklocksforce
+}
+
+func (e *trwA3E) note() {}
+
+// Limit: a result stored and tested later, or returned in a (T, bool) pair, is not followed (docs/limits.md, TryLock and error-returning acquires).
+func trwA3Stored(ep *trwA3E) { // +checklocksfail=incompatible return states (first: &({param:ep}.mu) exclusively, second: no locks held)
+	ok := ep.TryLock()
+	ep.note()
+	if !ok {
+		return // +checklocksfail=return with unexpected locks held (locks: &({param:ep}.mu) exclusively)
+	}
+	ep.v++
+	ep.mu.Unlock()
+}
+
+// +checklocksacquire:e.mu
+func (e *trwA3E) get() (int, bool) {
+	if e.closed {
+		return 0, false // +checklocksforce
+	}
+	e.mu.Lock()
+	return 1, true
+}
+
+func trwA3Tuple(ep *trwA3E) { // +checklocksfail=incompatible return states (first: &({param:ep}.mu) exclusively, second: no locks held)
+	v, ok := ep.get()
+	if !ok {
+		return // +checklocksfail=return with unexpected locks held (locks: &({param:ep}.mu) exclusively)
+	}
+	ep.v += v
+	ep.mu.Unlock()
+}
+
+type trwA4E struct {
+	mu sync.Mutex
+	// +checklocks:mu
+	v int
+}
+
+// +checklocksacquire:e.mu
+func (e *trwA4E) TryLock() bool {
+	return e.mu.TryLock() // +checklocksforce
+}
+
+func trwA4Report(bool) {}
+
+// Limit: a result passed to another call, or returned by a wrapper of a wrapper, is not followed (docs/limits.md, TryLock and error-returning acquires).
+func trwA4Passed(ep *trwA4E) {
+	trwA4Report(ep.TryLock())
+} // +checklocksfail=return with unexpected locks held (locks: &({param:ep}.mu) exclusively)
+
+// +checklocksacquire:e.mu
+func (e *trwA4E) TryLock2() bool {
+	return e.TryLock()
+}
+
+func trwA4UseTry2(ep *trwA4E) { // +checklocksfail=incompatible return states (first: &({param:ep}.mu) exclusively, second: no locks held)
+	if !ep.TryLock2() {
+		return // +checklocksfail=return with unexpected locks held (locks: &({param:ep}.mu) exclusively)
+	}
+	ep.v++
+	ep.mu.Unlock()
+}
+
+type trwA5E struct {
+	mu sync.Mutex
+	// +checklocks:mu
+	v int
+}
+
+// +checklocksacquire:e.mu
+func (e *trwA5E) tryN(n int) bool {
+	if n == 0 {
+		return false // +checklocksforce
+	}
+	if e.mu.TryLock() {
+		return true
+	}
+	return e.tryN(n - 1)
+}
+
+// Limit: a recursive wrapper is not followed (docs/limits.md, TryLock and error-returning acquires).
+func trwA5UseTryN(ep *trwA5E) { // +checklocksfail=incompatible return states (first: &({param:ep}.mu) exclusively, second: no locks held)
+	if !ep.tryN(3) {
+		return // +checklocksfail=return with unexpected locks held (locks: &({param:ep}.mu) exclusively)
+	}
+	ep.v++
+	ep.mu.Unlock()
+}
+
+type trwA6E struct {
+	mu sync.Mutex
+	// +checklocks:mu
+	v int
+}
+
+// +checklocksacquire:e.mu
+func (e *trwA6E) TryLock() bool {
+	return e.mu.TryLock() // +checklocksforce
+}
+
+type trwA6TryLocker interface{ TryLock() bool }
+
+// Limit: a call through an interface is not followed (docs/limits.md, TryLock and error-returning acquires).
+func trwA6ViaIface(ep *trwA6E, l trwA6TryLocker) {
+	if !l.TryLock() {
+		return
+	}
+	ep.v++         // +checklocksfail=invalid field access, mu (&({param:ep}.mu)) must be locked when accessing v (locks: no locks held)
+	ep.mu.Unlock() // +checklocksfail=&({param:ep}.mu) already unlocked or locked differently (locks: no locks held)
+}
+
+func trwA6ViaBound(ep *trwA6E) {
+	var l trwA6TryLocker = ep
+	if !l.TryLock() {
+		return
+	}
+	ep.v++         // +checklocksfail=invalid field access, mu (&({param:ep}.mu)) must be locked when accessing v (locks: no locks held)
+	ep.mu.Unlock() // +checklocksfail=&({param:ep}.mu) already unlocked or locked differently (locks: no locks held)
+}
+
+type trwU1Err struct{ s string }
+
+func (e *trwU1Err) Error() string { return e.s }
+
+var trwU1ECLOSED = &trwU1Err{"closed"}
+
+type trwU1T struct {
+	mu sync.Mutex
+	// +checklocks:mu
+	v    int
+	open bool
+}
+
+// Limit: an unannotated wrapper is not followed (docs/limits.md, TryLock and error-returning acquires).
+func (x *trwU1T) tryLockX() bool { // +checklocksfail=incompatible return states (first: &({param:x}.mu) exclusively, second: no locks held)
+	if !x.open {
+		return false
+	}
+	x.mu.Lock()
+	return true // +checklocksfail=return with unexpected locks held (locks: &({param:x}.mu) exclusively)
+}
+
+func trwU1UseX(x *trwU1T) {
+	if x.tryLockX() {
+		x.v++         // +checklocksfail=invalid field access, mu (&({param:x}.mu)) must be locked when accessing v (locks: no locks held)
+		x.mu.Unlock() // +checklocksfail=&({param:x}.mu) already unlocked or locked differently (locks: no locks held)
+	}
+}
+
+func (x *trwU1T) lockErr() error { // +checklocksfail=incompatible return states (first: &({param:x}.mu) exclusively, second: no locks held)
+	if !x.open {
+		return trwU1ECLOSED
+	}
+	x.mu.Lock()
+	return nil // +checklocksfail=return with unexpected locks held (locks: &({param:x}.mu) exclusively)
+}
+
+func trwU1UseErr(x *trwU1T) error {
+	if err := x.lockErr(); err != nil {
+		return err
+	}
+	x.v++         // +checklocksfail=invalid field access, mu (&({param:x}.mu)) must be locked when accessing v (locks: no locks held)
+	x.mu.Unlock() // +checklocksfail=&({param:x}.mu) already unlocked or locked differently (locks: no locks held)
+	return nil
+}
+
+type trwU2Node struct {
+	mu sync.Mutex
+	// +checklocks:mu
+	v int
+}
+
+type trwU2Tab struct {
+	m map[int]*trwU2Node
+}
+
+// Limit: a lock held only when the result is not nil is not followed (docs/limits.md, TryLock and error-returning acquires).
+func (t *trwU2Tab) find(k int) (n *trwU2Node) { // +checklocksfail=incompatible return states (first: &(*(&({param:t}.m))[{param:k}].mu) exclusively, second: no locks held)
+	n = t.m[k]
+	if n == nil {
+		return nil
+	}
+	n.mu.Lock()
+	return n // +checklocksfail=return with unexpected locks held (locks: &(*(&({param:t}.m))[{param:k}].mu) exclusively)
+}
+
+func trwU2Use(t *trwU2Tab) {
+	if n := t.find(1); n != nil {
+		defer n.mu.Unlock() // +checklocksfail=&({*ssa.Call:trwU2Use:t0}.mu) already unlocked or locked differently (locks: no locks held)
+		n.v++               // +checklocksfail=invalid field access, mu (&({*ssa.Call:trwU2Use:t0}.mu)) must be locked when accessing v (locks: no locks held)
+	}
+}
+
+type trwBoolflagT struct {
+	mu sync.Mutex
+	// +checklocks:mu
+	v int
+}
+
+// +checklocksacquire:t.mu
+func trwBoolflagTry(t *trwBoolflagT) bool { return t.mu.TryLock() } // +checklocksfail=lock t.mu (&({param:t}.mu)) not held exclusively (locks: no locks held)
+
+// Limit: a result recorded in a flag that guards an access is not followed (docs/limits.md, Conditional locking).
+func trwBoolflagFlagged(t *trwBoolflagT) {
+	locked := false
+	if trwBoolflagTry(t) {
+		locked = true
+	}
+	defer func() {
+		if locked {
+			t.mu.Unlock()
+		}
+	}()
+	if locked {
+		t.v++ // +checklocksfail=invalid field access, mu (&({param:t}.mu)) must be locked when accessing v (locks: no locks held)
+	}
+}
+
+func trwBoolflagFlaggedPrim(t *trwBoolflagT) {
+	locked := false
+	if t.mu.TryLock() {
+		locked = true
+	}
+	defer func() {
+		if locked {
+			t.mu.Unlock()
+		}
+	}()
+	if locked {
+		t.v++ // +checklocksfail=invalid field access, mu (&({param:t}.mu)) must be locked when accessing v (locks: no locks held)
+	}
+}

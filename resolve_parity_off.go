@@ -26,3 +26,4 @@ func (*resolver) shadowOwn(ssa.CallInstruction, ssa.Value, *ssa.Parameter, map[*
 }
 func (*resolver) shadowReport(string)               {}
 func (*passContext) dumpSynthFacts([]*ssa.Function) {}
+func (*passContext) dumpTryWraps([]*ssa.Function)   {}
