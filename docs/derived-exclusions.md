@@ -215,7 +215,10 @@ goroutines it starts, the bullet "For a method whose lock use is only in
 goroutines it starts"; release-first: a method that unlocks and relocks, the
 bullet "Release-first changes the answer"; flag rule: a method that touches its
 lock only under a bool parameter, the bullet "The skipping constant is
-recognised") predate this rule and stay frozen. For them the trust base reads
+recognised") predate the trust base (for a rule that removes a report, a function
+annotated with the locks it holds is taken at its word, and any other call,
+function value or goroutine may take any lock) and stay frozen. For them the
+trust base reads
 "take or release", with one exception in five arms (an arm is one case in which
 a rule lets code it cannot read pass): code the rule does not read (a call,
 defer or `go`) is taken not to touch the receiver's lock. Prices are the rows a

@@ -21,8 +21,8 @@ import (
 )
 
 // callcheck is the refuse-by-default call check shared by the rules that remove a report: an
-// annotated function is taken at its word, any other call or function value may take any
-// lock. A rule moves onto it when a task touches it.
+// annotated function is taken at its word, a lock-free function of the package takes no lock,
+// and any other call or function value may take any lock. A rule moves onto it when a task touches it.
 
 // annotated reports whether the facts say which locks the function holds on entry or exit;
 // only annotations set those.
@@ -39,6 +39,9 @@ func (pc *passContext) lockFree(fn *ssa.Function, pkg *ssa.Package, free map[*ss
 	free[fn] = false // a cycle proves nothing
 	if fn.Pkg != pkg || fn.Blocks == nil {
 		return false
+	}
+	if obj, ok := fn.Object().(*types.Func); ok && declaredLockMethod(pc.pass, obj) {
+		return false // a declared lock's own method may take it without a call
 	}
 	for _, b := range fn.Blocks {
 		for _, inst := range b.Instrs {
@@ -78,16 +81,40 @@ func (pc *passContext) lockFree(fn *ssa.Function, pkg *ssa.Package, free map[*ss
 	return true
 }
 
-// hasFuncArg reports whether a call passes a function value, directly or as variadic arguments.
+// hasFuncArg reports whether a call passes a function value, directly or through a pointer,
+// slice, array, map or channel, or a value of a type parameter.
 func hasFuncArg(common *ssa.CallCommon) bool {
-	for i, v := range common.Args {
-		t := v.Type().Underlying()
-		if sl, ok := t.(*types.Slice); ok && common.Signature().Variadic() && i == len(common.Args)-1 {
-			t = sl.Elem().Underlying()
-		}
-		if _, ok := t.(*types.Signature); ok {
+	for _, v := range common.Args {
+		if carriesFunc(v.Type(), map[types.Type]bool{}) {
 			return true
 		}
+	}
+	return false
+}
+
+// carriesFunc reports whether a value of type t is, or reaches through elements, a function.
+func carriesFunc(t types.Type, seen map[types.Type]bool) bool {
+	if seen[t] {
+		return false
+	}
+	seen[t] = true
+	switch u := t.(type) {
+	case *types.TypeParam:
+		return true
+	case *types.Named, *types.Alias:
+		return carriesFunc(u.Underlying(), seen)
+	case *types.Signature:
+		return true
+	case *types.Pointer:
+		return carriesFunc(u.Elem(), seen)
+	case *types.Slice:
+		return carriesFunc(u.Elem(), seen)
+	case *types.Array:
+		return carriesFunc(u.Elem(), seen)
+	case *types.Chan:
+		return carriesFunc(u.Elem(), seen)
+	case *types.Map:
+		return carriesFunc(u.Key(), seen) || carriesFunc(u.Elem(), seen)
 	}
 	return false
 }
@@ -111,8 +138,11 @@ func (pc *passContext) tryWrapEffect(ci ssa.CallInstruction, common *ssa.CallCom
 	if _, ok := common.Value.(*ssa.Builtin); ok {
 		return nil, nil, false
 	}
-	// Only a callee whose annotations say what it does is known; any other call, and an
-	// annotated callee given a function to run, may take any lock.
+	if _, ok := common.Value.(*ssa.MakeClosure); ok {
+		return nil, nil, true // a literal, or a method value boundCall did not bind
+	}
+	// Only an annotated callee or a lock-free function of the package is known; any other call,
+	// and any callee given a function to run, may take any lock.
 	callee := common.StaticCallee()
 	if common.Method != nil || callee == nil || callee.Parent() != nil {
 		return nil, nil, true
