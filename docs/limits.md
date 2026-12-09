@@ -144,9 +144,16 @@ is also reported as a mismatched unlock.
     locked"), and the function's "incompatible return states" row goes too.
 *   A wrapper that tests a `TryLock` or error-returning acquire result and returns it is
     reported at its own return. Its callers see a plain call, unless it is annotated
-    `+checklocksacquire` and its body shows that it returns `true` or a nil error whenever
-    it holds the lock; a caller that tests the result where it calls the wrapper then
-    drops the lock on the failure branch.
+    `+checklocksacquire` and its body shows that it returns `true`, or a nil error,
+    pointer or interface, whenever it holds the lock; a caller that tests the result where
+    it calls the wrapper then drops the lock on the failure branch. The body is judged
+    from the calls it can see: a call through an interface or a function value, a function
+    value passed directly as an argument, a `go` statement in the wrapper, and a call to
+    an unannotated function whose body is not in the package count as taking the lock, so
+    a wrapper that makes such a call on its failure path is not followed. A function
+    annotated with the locks it holds on entry or exit is taken at its word, so a lock
+    taken through it, or through a function value it is handed inside a struct, slice or
+    interface, is not seen.
 *   Such a result is followed only when it is tested directly, as in `if w.TryLock()`,
     `if !w.TryLock()` or `if err := w.Prepare(); err != nil`. A result kept and tested
     after other code, compared with `== false`, returned in a `(T, bool)` pair, passed to

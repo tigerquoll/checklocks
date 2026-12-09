@@ -93,9 +93,9 @@ func successResult(sig *types.Signature) (isBool, ok bool) {
 	return false, false
 }
 
-// returnedValue returns result i of ret, looking through the result variable a function with
-// defers returns from: a load of a local that only Stores in its block write, since nothing
-// takes its address, returns the value last stored before it.
+// returnedValue returns result i of ret, looking through the result slot a function with
+// defers returns from: a load of a local whose address is not taken returns the value
+// last stored to it in ret's block.
 func returnedValue(ret *ssa.Return, i int) ssa.Value {
 	v := ret.Results[i]
 	load, ok := v.(*ssa.UnOp)
@@ -128,9 +128,9 @@ func isSuccessConst(v ssa.Value, isBool bool) bool {
 	return c.IsNil()
 }
 
-// acquiresOnSuccess proves that fn, which acquires and releases no lock it was given, returns
-// the success value on every path that may hold an acquired lock, and takes one on some path.
-// A call to a function literal may hold any lock; a deferred acquire or an unnamed lock gives no proof.
+// acquiresOnSuccess proves that fn, which releases no lock it holds on entry, returns the
+// success value on every path that may hold an acquired lock, and takes one on some path.
+// A deferred acquire or an unnamed lock gives no proof.
 func (pc *passContext) acquiresOnSuccess(fn *ssa.Function, lff *lockFunctionFacts) bool {
 	acquired := lff.acquireSet()
 	if len(acquired) == 0 {
@@ -145,8 +145,8 @@ func (pc *passContext) acquiresOnSuccess(fn *ssa.Function, lff *lockFunctionFact
 	if !ok {
 		return false
 	}
-	// A deferred call that may recover returns through fn.Recover, which the walk does
-	// not visit either; without one, every return is a Return reached from the entry.
+	// A deferred call that may recover returns through fn.Recover, which this walk does not
+	// visit; without one, every return is a Return reached from the entry.
 	if fn.Recover != nil && !(&relockEngine{pc: pc}).deferSafe(fn) {
 		return false
 	}
@@ -173,6 +173,7 @@ func (pc *passContext) acquiresOnSuccess(fn *ssa.Function, lff *lockFunctionFact
 	}
 
 	cyc := cycleBlocks(fn)
+	free := make(map[*ssa.Function]bool)
 	failed := false
 	transfer := func(b *ssa.BasicBlock, in heldKeys) heldKeys {
 		out := maps.Clone(in)
@@ -186,6 +187,7 @@ func (pc *passContext) acquiresOnSuccess(fn *ssa.Function, lff *lockFunctionFact
 				continue
 			}
 			if _, isGo := ci.(*ssa.Go); isGo {
+				out[anyKey] = lockPath{} // the goroutine may take any lock and keep it
 				continue
 			}
 			_, deferred := ci.(*ssa.Defer)
@@ -193,7 +195,7 @@ func (pc *passContext) acquiresOnSuccess(fn *ssa.Function, lff *lockFunctionFact
 			if c := pc.boundCall(ci); c != nil {
 				common = c
 			}
-			gain, lose, all := pc.tryWrapEffect(ci, common, ls, pathOf)
+			gain, lose, all := pc.tryWrapEffect(ci, common, ls, pathOf, free)
 			if all || (deferred && len(gain) > 0) {
 				if deferred {
 					failed = true
@@ -305,67 +307,6 @@ func (pc *passContext) acquiresOnSuccess(fn *ssa.Function, lff *lockFunctionFact
 		}
 	}
 	return takes
-}
-
-// tryWrapEffect returns the lock keys a call in a candidate wrapper may take and release, or
-// all when it may take any lock.
-func (pc *passContext) tryWrapEffect(ci ssa.CallInstruction, common *ssa.CallCommon, ls *lockState, pathOf func(resolvedValue) lockPath) (gain, lose []lockPath, all bool) {
-	if _, op, recv, ok := lockCallSite(pc.pass, common); ok {
-		p := pathOf(makeResolvedValue(recv, nil))
-		switch op {
-		case opAcquire:
-			return []lockPath{p}, nil, false
-		case opRelease:
-			return nil, []lockPath{p}, false
-		}
-		return nil, nil, false
-	}
-	if recv, ok := tryLockRecv(pc, common); ok && tryLockShape(common) {
-		return []lockPath{pathOf(makeResolvedValue(recv, nil))}, nil, false
-	}
-	switch f := common.Value.(type) {
-	case *ssa.MakeClosure:
-		return nil, nil, true
-	case *ssa.Function:
-		if f.Parent() != nil {
-			return nil, nil, true
-		}
-	}
-	callee := common.StaticCallee()
-	if _, b := common.Value.(*ssa.Builtin); !b && common.Method == nil && callee == nil {
-		return nil, nil, true
-	}
-	if common.Method != nil || callee == nil {
-		return nil, nil, false
-	}
-	obj, ok := callee.Object().(*types.Func)
-	if !ok {
-		return nil, nil, false
-	}
-	var clff lockFunctionFacts
-	pc.importLockFunctionFacts(obj, &clff)
-	if clff.Ignore {
-		return nil, nil, true
-	}
-	var result ssa.Value
-	if c, ok := ci.(*ssa.Call); ok {
-		result = c
-	}
-	resolve := func(fg functionGuardInfo) resolvedValue {
-		return fg.Resolver.resolveCall(pc, ls, common.Args, result)
-	}
-	for _, g := range resolveGuards(ls, clff.HeldOnExit, clff.HeldOnEntry, resolve) {
-		if !g.rv.valid() {
-			return nil, nil, true
-		}
-		gain = append(gain, pathOf(g.rv))
-	}
-	for _, g := range resolveGuards(ls, clff.HeldOnEntry, clff.HeldOnExit, resolve) {
-		if g.rv.valid() {
-			lose = append(lose, pathOf(g.rv))
-		}
-	}
-	return gain, lose, false
 }
 
 // testedTryWrap recognises the If that ends block and decides on the result of a call to a

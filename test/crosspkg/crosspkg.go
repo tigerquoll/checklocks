@@ -17,6 +17,7 @@
 package crosspkg
 
 import (
+	"context"
 	"sync"
 )
 
@@ -379,4 +380,14 @@ type TrwXpkgG[E any] struct {
 // +checklocksacquire:g.Mu
 func (g *TrwXpkgG[E]) Try() bool {
 	return g.Mu.TryLock() // +checklocksfail=lock g.Mu (&({param:g}.Mu)) not held exclusively (locks: no locks held)
+}
+
+var (
+	TrwVfsctxOnce sync.Once
+	TrwVfsctxBg   context.Context
+)
+
+func TrwVfsctxBackground() context.Context {
+	TrwVfsctxOnce.Do(func() { TrwVfsctxBg = context.Background() })
+	return TrwVfsctxBg
 }
