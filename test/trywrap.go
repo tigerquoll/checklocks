@@ -2546,6 +2546,14 @@ func trwF3bCGenNamed(s *trwF3bS, o *trwF3bT, c bool) { // +checklocksfail=incomp
 	s.mu.Unlock()
 }
 
+func trwF3bCWLitOnly(s *trwF3bS, o *trwF3bT, c bool) { // +checklocksfail=incompatible return states (first: &({param:s}.mu) exclusively, second: no locks held)
+	if !trwF3bWLitOnly(s, o, c) {
+		return // +checklocksfail=return with unexpected locks held (locks: &({param:s}.mu) exclusively)
+	}
+	s.v++
+	s.mu.Unlock()
+}
+
 type trwF3cS struct {
 	mu sync.Mutex
 	// +checklocks:mu
@@ -2734,4 +2742,587 @@ func trwTpCallerV(m *trwTpM, fast bool) {
 		return
 	}
 	m.mu.Unlock()
+}
+
+// +checklockslocktype
+type trwProbeFlagLock struct{ held bool }
+
+func (l *trwProbeFlagLock) Lock()   { l.held = true }
+func (l *trwProbeFlagLock) Unlock() { l.held = false }
+
+type trwProbeS struct {
+	l trwProbeFlagLock
+	// +checklocks:l
+	v int
+}
+
+func trwProbeGrab(l *trwProbeFlagLock) { l.held = true }
+
+// +checklocksacquire:s.l
+func trwProbeTryFree(s *trwProbeS, c bool) bool { // +checklocksfail=incompatible return states (first: &({param:s}.l) exclusively, second: no locks held)
+	s.l.Lock()
+	if c {
+		return true
+	}
+	s.l.Unlock()
+	trwProbeGrab(&s.l)
+	return false // +checklocksfail=lock s.l (&({param:s}.l)) not held exclusively (locks: no locks held)
+}
+
+func trwProbeCallerFree(s *trwProbeS, c bool) { // +checklocksfail=incompatible return states (first: &({param:s}.l) exclusively, second: no locks held)
+	if !trwProbeTryFree(s, c) {
+		return // +checklocksfail=return with unexpected locks held (locks: &({param:s}.l) exclusively)
+	}
+	s.v++
+	s.l.Unlock()
+}
+
+// +checklocksacquire:s.l
+func trwProbeTryDirect(s *trwProbeS, c bool) bool { // +checklocksfail=incompatible return states (first: &({param:s}.l) exclusively, second: no locks held)
+	s.l.Lock()
+	if c {
+		return true
+	}
+	s.l.Unlock()
+	s.l.held = true
+	return false // +checklocksfail=lock s.l (&({param:s}.l)) not held exclusively (locks: no locks held)
+}
+
+func trwProbeCallerDirect(s *trwProbeS, c bool) { // +checklocksfail=incompatible return states (first: &({param:s}.l) exclusively, second: no locks held)
+	if !trwProbeTryDirect(s, c) {
+		return // +checklocksfail=return with unexpected locks held (locks: &({param:s}.l) exclusively)
+	}
+	s.v++
+	s.l.Unlock()
+}
+
+type trwProbe2T struct {
+	m sync.Mutex
+	// +checklocks:m
+	v int
+}
+
+type trwProbe2Outer struct {
+	pad int
+	*trwProbe2T
+}
+
+// +checklocksrelease:o.m
+func (o *trwProbe2T) unlockSelf() { o.m.Unlock() }
+
+// +checklocksacquire:t.m
+func trwProbe2TryThunk(t *trwProbe2T, out *trwProbe2Outer, c bool) bool {
+	t.m.Lock()
+	if c {
+		return true
+	}
+	f := (*trwProbe2Outer).unlockSelf
+	f(out) // +checklocksfail=attempt to release o.m (&({param:out}.pad)), but not held (locks: &({param:t}.m) exclusively)|must hold o.m exclusively (&({param:out}.pad)) to call unlockSelf, but not held (locks: &({param:t}.m) exclusively)
+	return false
+}
+
+func trwProbe2CallerThunk(t *trwProbe2T, out *trwProbe2Outer, c bool) { // +checklocksfail=incompatible return states (first: &({param:t}.m) exclusively, second: no locks held)
+	if !trwProbe2TryThunk(t, out, c) {
+		t.v++
+		return // +checklocksfail=return with unexpected locks held (locks: &({param:t}.m) exclusively)
+	}
+	t.v++
+	t.m.Unlock()
+}
+
+// +checklockslocktype
+type trwProbe2CL struct{ held bool }
+
+func (l *trwProbe2CL) Lock()   { l.held = true }
+func (l *trwProbe2CL) Unlock() { l.held = false }
+
+type trwProbe2W struct {
+	trwProbe2CL
+	// +checklocks:trwProbe2CL
+	v int
+}
+
+func (w *trwProbe2W) Grab() { w.held = true }
+
+// +checklocksacquire:w.trwProbe2CL
+func trwProbe2TryEmb(w *trwProbe2W, c bool) bool { // +checklocksfail=incompatible return states (first: &({param:w}.trwProbe2CL) exclusively, second: no locks held)
+	w.Lock()
+	if c {
+		return true
+	}
+	w.Unlock()
+	w.Grab()
+	return false // +checklocksfail=lock w.trwProbe2CL (&({param:w}.trwProbe2CL)) not held exclusively (locks: no locks held)
+}
+
+func trwProbe2CallerEmb(w *trwProbe2W, c bool) { // +checklocksfail=incompatible return states (first: &({param:w}.trwProbe2CL) exclusively, second: no locks held)
+	if !trwProbe2TryEmb(w, c) {
+		return // +checklocksfail=return with unexpected locks held (locks: &({param:w}.trwProbe2CL) exclusively)
+	}
+	w.v++
+	w.Unlock()
+}
+
+type trwProbe3T struct {
+	n sync.Mutex
+}
+
+type trwProbe3Outer struct {
+	m sync.Mutex
+	// +checklocks:m
+	v           int
+	*trwProbe3T // +checklocksfail=may require checklocks annotation for m, used with lock held 100% of the time
+}
+
+// +checklocksrelease:o.n
+func (o *trwProbe3T) unlockSelf() { o.n.Unlock() }
+
+// +checklocksacquire:out.m
+func trwProbe3TryThunk(out *trwProbe3Outer, c bool) bool { // +checklocksfail=incompatible return states (first: &(*(&({param:out}.trwProbe3T)).n) exclusively, second: &({param:out}.m) exclusively)
+	out.m.Lock()
+	if c {
+		return true
+	}
+	out.trwProbe3T.n.Lock()
+	f := (*trwProbe3Outer).unlockSelf
+	f(out)
+	return false // +checklocksfail=lock out.m (&({param:out}.m)) not held exclusively (locks: &(*(&({param:out}.trwProbe3T)).n) exclusively)
+}
+
+func trwProbe3CallerThunk(out *trwProbe3Outer, c bool) { // +checklocksfail=incompatible return states (first: &({param:out}.m) exclusively, second: no locks held)
+	if !trwProbe3TryThunk(out, c) {
+		return // +checklocksfail=return with unexpected locks held (locks: &({param:out}.m) exclusively)
+	}
+	out.v++
+	out.m.Unlock()
+}
+
+type trwProbe4FlagMutex struct{ held bool }
+
+func (m *trwProbe4FlagMutex) Lock()   { m.held = true }
+func (m *trwProbe4FlagMutex) Unlock() { m.held = false }
+func (m *trwProbe4FlagMutex) Acquire() bool {
+	if m.held {
+		return false
+	}
+	m.held = true
+	return true
+}
+
+type trwProbe4N struct {
+	mu trwProbe4FlagMutex
+	// +checklocks:mu
+	v int
+}
+
+// +checklocksacquire:n.mu
+func trwProbe4TryName(n *trwProbe4N, c bool) bool { // +checklocksfail=incompatible return states (first: &({param:n}.mu) exclusively, second: no locks held)
+	n.mu.Lock()
+	if c {
+		return true
+	}
+	n.mu.Unlock()
+	n.mu.Acquire()
+	return false // +checklocksfail=lock n.mu (&({param:n}.mu)) not held exclusively (locks: no locks held)
+}
+
+func trwProbe4CallerName(n *trwProbe4N, c bool) { // +checklocksfail=incompatible return states (first: &({param:n}.mu) exclusively, second: no locks held)
+	if !trwProbe4TryName(n, c) {
+		return // +checklocksfail=return with unexpected locks held (locks: &({param:n}.mu) exclusively)
+	}
+	n.v++
+	n.mu.Unlock()
+}
+
+var trwProbe4Sem bool
+
+// +checklockslocktype
+type trwProbe4GL struct{}
+
+func (*trwProbe4GL) Lock()   { trwProbe4Sem = true }
+func (*trwProbe4GL) Unlock() { trwProbe4Sem = false }
+
+type trwProbe4G struct {
+	l trwProbe4GL
+	// +checklocks:l
+	v int
+}
+
+func trwProbe4Take() { trwProbe4Sem = true }
+
+// Limit: lock state in a package variable is not seen (docs/limits.md, TryLock and error-returning acquires).
+// +checklocksacquire:g.l
+func trwProbe4TryGlobal(g *trwProbe4G, c bool) bool { // +checklocksfail=incompatible return states (first: &({param:g}.l) exclusively, second: no locks held)
+	g.l.Lock()
+	if c {
+		return true
+	}
+	g.l.Unlock()
+	trwProbe4Take()
+	return false // +checklocksfail=lock g.l (&({param:g}.l)) not held exclusively (locks: no locks held)
+}
+
+func trwProbe4CallerGlobal(g *trwProbe4G, c bool) {
+	if !trwProbe4TryGlobal(g, c) {
+		return
+	}
+	g.v++
+	g.l.Unlock()
+}
+
+// +checklockslocktype
+type trwProbe4FL struct{ held bool }
+
+func (l *trwProbe4FL) Lock()   { l.held = true }
+func (l *trwProbe4FL) Unlock() { l.held = false }
+
+type trwProbe4C struct {
+	l trwProbe4FL
+	// +checklocks:l
+	v int
+}
+
+func trwProbe4Id(c *trwProbe4C) *trwProbe4C { return c }
+
+func trwProbe4Cp(dst, src *trwProbe4C) { *dst = *trwProbe4Id(src) }
+
+// +checklocksacquire:c.l
+func trwProbe4TryCopy(c, held *trwProbe4C, b bool) bool { // +checklocksfail=incompatible return states (first: &({param:c}.l) exclusively, second: no locks held)
+	c.l.Lock()
+	if b {
+		return true
+	}
+	c.l.Unlock()
+	trwProbe4Cp(c, held)
+	return false // +checklocksfail=lock c.l (&({param:c}.l)) not held exclusively (locks: no locks held)
+}
+
+func trwProbe4CallerCopy(c, held *trwProbe4C, b bool) { // +checklocksfail=incompatible return states (first: &({param:c}.l) exclusively, second: no locks held)
+	if !trwProbe4TryCopy(c, held, b) {
+		return // +checklocksfail=return with unexpected locks held (locks: &({param:c}.l) exclusively)
+	}
+	c.v++
+	c.l.Unlock()
+}
+
+type trwProbe5S struct {
+	l crosspkg.TrwProbe5FlagLock
+	// +checklocks:l
+	v int
+}
+
+func trwProbe5Grab(l *crosspkg.TrwProbe5FlagLock) { l.Held = true }
+
+// +checklocksacquire:s.l
+func trwProbe5TryImp(s *trwProbe5S, c bool) bool { // +checklocksfail=incompatible return states (first: &({param:s}.l) exclusively, second: no locks held)
+	s.l.Lock()
+	if c {
+		return true
+	}
+	s.l.Unlock()
+	trwProbe5Grab(&s.l)
+	return false // +checklocksfail=lock s.l (&({param:s}.l)) not held exclusively (locks: no locks held)
+}
+
+func trwProbe5CallerImp(s *trwProbe5S, c bool) { // +checklocksfail=incompatible return states (first: &({param:s}.l) exclusively, second: no locks held)
+	if !trwProbe5TryImp(s, c) {
+		return // +checklocksfail=return with unexpected locks held (locks: &({param:s}.l) exclusively)
+	}
+	s.v++
+	s.l.Unlock()
+}
+
+type trwProbe6FlagMutex struct{ held bool }
+
+func (m *trwProbe6FlagMutex) Lock()   { m.held = true }
+func (m *trwProbe6FlagMutex) Unlock() { m.held = false }
+func (m *trwProbe6FlagMutex) Acquire() bool {
+	if m.held {
+		return false
+	}
+	m.held = true
+	return true
+}
+
+type trwProbe6N struct {
+	mu trwProbe6FlagMutex
+	// +checklocks:mu
+	v int
+}
+
+// +checklocksacquire:n.mu
+func trwProbe6TryName(n *trwProbe6N, c bool) bool { // +checklocksfail=incompatible return states (first: &({param:n}.mu) exclusively, second: no locks held)
+	n.mu.Lock()
+	if c {
+		return true
+	}
+	n.mu.Unlock()
+	n.mu.Acquire()
+	return false // +checklocksfail=lock n.mu (&({param:n}.mu)) not held exclusively (locks: no locks held)
+}
+
+func trwProbe6CallerName(n *trwProbe6N, c bool) { // +checklocksfail=incompatible return states (first: &({param:n}.mu) exclusively, second: no locks held)
+	if !trwProbe6TryName(n, c) {
+		return // +checklocksfail=return with unexpected locks held (locks: &({param:n}.mu) exclusively)
+	}
+	n.v++
+	n.mu.Unlock()
+}
+
+type trwProbe6M struct {
+	mu sync.Mutex
+	// +checklocks:mu
+	v int
+}
+
+func trwProbe6Id(m *trwProbe6M) *trwProbe6M { return m }
+
+func trwProbe6Cp(dst, src *trwProbe6M) { *dst = *trwProbe6Id(src) }
+
+// +checklocksacquire:m.mu
+func trwProbe6TrySyncCopy(m, held *trwProbe6M, b bool) bool { // +checklocksfail=incompatible return states (first: &({param:m}.mu) exclusively, second: no locks held)
+	m.mu.Lock()
+	if b {
+		return true
+	}
+	m.mu.Unlock()
+	trwProbe6Cp(m, held)
+	return false // +checklocksfail=lock m.mu (&({param:m}.mu)) not held exclusively (locks: no locks held)
+}
+
+func trwProbe6CallerSyncCopy(m, held *trwProbe6M, b bool) { // +checklocksfail=incompatible return states (first: &({param:m}.mu) exclusively, second: no locks held)
+	if !trwProbe6TrySyncCopy(m, held, b) {
+		return // +checklocksfail=return with unexpected locks held (locks: &({param:m}.mu) exclusively)
+	}
+	m.v++
+	m.mu.Unlock()
+}
+
+// +checklockslocktype
+type trwProbe7FlagLock struct{ held bool }
+
+func (l *trwProbe7FlagLock) Lock()   { l.held = true }
+func (l *trwProbe7FlagLock) Unlock() { l.held = false }
+
+type trwProbe7Raw struct{ held bool }
+
+type trwProbe7S struct {
+	l trwProbe7FlagLock
+	// +checklocks:l
+	v int
+}
+
+// +checklocksacquire:s.l
+func trwProbe7TryConv(s *trwProbe7S, c bool) bool { // +checklocksfail=incompatible return states (first: &({param:s}.l) exclusively, second: no locks held)
+	s.l.Lock()
+	if c {
+		return true
+	}
+	s.l.Unlock()
+	(*trwProbe7Raw)(&s.l).held = true
+	return false // +checklocksfail=lock s.l (&({param:s}.l)) not held exclusively (locks: no locks held)
+}
+
+func trwProbe7CallerConv(s *trwProbe7S, c bool) { // +checklocksfail=incompatible return states (first: &({param:s}.l) exclusively, second: no locks held)
+	if !trwProbe7TryConv(s, c) {
+		return // +checklocksfail=return with unexpected locks held (locks: &({param:s}.l) exclusively)
+	}
+	s.v++
+	s.l.Unlock()
+}
+
+func trwProbe7Helper(x *int) { *x++ }
+
+// +checklocksacquire:s.l
+func trwProbe7TryOK(s *trwProbe7S, c bool, x *int) bool { // +checklocksfail=incompatible return states (first: &({param:s}.l) exclusively, second: no locks held)
+	s.l.Lock()
+	if c {
+		return true
+	}
+	trwProbe7Helper(x)
+	s.l.Unlock()
+	return false // +checklocksfail=lock s.l (&({param:s}.l)) not held exclusively (locks: no locks held)
+}
+
+func trwProbe7CallerOK(s *trwProbe7S, c bool, x *int) {
+	if !trwProbe7TryOK(s, c, x) {
+		return
+	}
+	s.v++
+	s.l.Unlock()
+}
+
+// +checklocksacquire:m.Mu
+func trwProbe8TryX(m *crosspkg.TrwProbe8M, c bool) bool { // +checklocksfail=incompatible return states (first: &({param:m}.Mu) exclusively, second: no locks held)
+	m.Mu.Lock()
+	if c {
+		return true
+	}
+	crosspkg.TrwProbe8Release(m)
+	return false // +checklocksfail=lock m.Mu (&({param:m}.Mu)) not held exclusively (locks: no locks held)
+}
+
+func trwProbe8CallerX(m *crosspkg.TrwProbe8M, c bool) {
+	if !trwProbe8TryX(m, c) {
+		return
+	}
+	m.V++
+	m.Mu.Unlock()
+}
+
+type trwProbe8T struct {
+	mu sync.Mutex
+	// +checklocks:mu
+	v int
+}
+
+// +checklocksrelease:t.mu
+func trwProbe8GRelease[X any](t *trwProbe8T, x X) { t.mu.Unlock() }
+
+// +checklocksacquire:t.mu
+func trwProbe8TryG(t *trwProbe8T, c bool) bool { // +checklocksfail=incompatible return states (first: &({param:t}.mu) exclusively, second: no locks held)
+	t.mu.Lock()
+	if c {
+		return true
+	}
+	trwProbe8GRelease(t, 1)
+	return false // +checklocksfail=lock t.mu (&({param:t}.mu)) not held exclusively (locks: no locks held)
+}
+
+func trwProbe8CallerG(t *trwProbe8T, c bool) {
+	if !trwProbe8TryG(t, c) {
+		return
+	}
+	t.v++
+	t.mu.Unlock()
+}
+
+// +checklocksrelease:t.mu
+func (t *trwProbe8T) rel() { t.mu.Unlock() }
+
+// Limit: a method expression call is not followed (docs/limits.md, TryLock and error-returning acquires).
+// +checklocksacquire:t.mu
+func trwProbe8TryME(t *trwProbe8T, c bool) bool { // +checklocksfail=incompatible return states (first: &({param:t}.mu) exclusively, second: no locks held)
+	t.mu.Lock()
+	if c {
+		return true
+	}
+	f := (*trwProbe8T).rel
+	f(t)
+	return false // +checklocksfail=lock t.mu (&({param:t}.mu)) not held exclusively (locks: no locks held)
+}
+
+func trwProbe8CallerME(t *trwProbe8T, c bool) { // +checklocksfail=incompatible return states (first: &({param:t}.mu) exclusively, second: no locks held)
+	if !trwProbe8TryME(t, c) {
+		return // +checklocksfail=return with unexpected locks held (locks: &({param:t}.mu) exclusively)
+	}
+	t.v++
+	t.mu.Unlock()
+}
+
+type trwProbe9T struct {
+	mu sync.Mutex
+	// +checklocks:mu
+	v     int
+	other sync.Mutex
+}
+
+func trwProbe9RelOther(t *trwProbe9T) { t.other.Unlock() } // +checklocksfail=&({param:t}.other) already unlocked or locked differently (locks: no locks held)
+
+// +checklocksacquire:t.mu
+func trwProbe9TryA(t *trwProbe9T, c bool) bool { // +checklocksfail=incompatible return states (first: &({param:t}.mu) exclusively, second: no locks held)
+	t.mu.Lock()
+	if c {
+		return true
+	}
+	t.mu.Unlock()
+	trwProbe9RelOther(t)
+	return false // +checklocksfail=lock t.mu (&({param:t}.mu)) not held exclusively (locks: no locks held)
+}
+
+func trwProbe9CallerA(t *trwProbe9T, c bool) {
+	if !trwProbe9TryA(t, c) {
+		return
+	}
+	t.v++
+	t.mu.Unlock()
+}
+
+// +checklocks:t.other
+func trwProbe9NeedOther(t *trwProbe9T) {}
+
+func trwProbe9ViaNeed(t *trwProbe9T) { trwProbe9NeedOther(t) } // +checklocksfail=must hold t.other exclusively (&({param:t}.other)) to call trwProbe9NeedOther, but not held (locks: no locks held)
+
+// +checklocksacquire:t.mu
+func trwProbe9TryB(t *trwProbe9T, c bool) bool { // +checklocksfail=incompatible return states (first: &({param:t}.mu) exclusively, second: no locks held)
+	t.mu.Lock()
+	if c {
+		return true
+	}
+	t.mu.Unlock()
+	trwProbe9ViaNeed(t)
+	return false // +checklocksfail=lock t.mu (&({param:t}.mu)) not held exclusively (locks: no locks held)
+}
+
+func trwProbe9CallerB(t *trwProbe9T, c bool) {
+	if !trwProbe9TryB(t, c) {
+		return
+	}
+	t.v++
+	t.mu.Unlock()
+}
+
+type trwProbe9WrapMutex struct{ sync.Mutex }
+
+type trwProbe9W struct {
+	mu trwProbe9WrapMutex
+	// +checklocks:mu
+	v int
+}
+
+// +checklocksacquire:w.mu
+func trwProbe9TryC(w *trwProbe9W, c bool) bool { // +checklocksfail=incompatible return states (first: &(&({param:w}.mu).Mutex) exclusively, second: no locks held)
+	w.mu.Lock()
+	if c {
+		return true // +checklocksfail=lock w.mu (&({param:w}.mu)) not held exclusively (locks: &(&({param:w}.mu).Mutex) exclusively)
+	}
+	w.mu.Unlock()
+	return false // +checklocksfail=lock w.mu (&({param:w}.mu)) not held exclusively (locks: no locks held)
+}
+
+func trwProbe9CallerC(w *trwProbe9W, c bool) {
+	if !trwProbe9TryC(w, c) {
+		return // +checklocksfail=return with unexpected locks held (locks: &({param:w}.mu) exclusively)
+	}
+	w.v++
+	w.mu.Unlock() // +checklocksfail=&(&({param:w}.mu).Mutex) already unlocked or locked differently (locks: &({param:w}.mu) exclusively)
+} // +checklocksfail=return with unexpected locks held (locks: &({param:w}.mu) exclusively)
+
+type trwProbe9Cfg struct {
+	mu sync.Mutex
+	n  int
+}
+
+func trwProbe9Id(c *trwProbe9Cfg) *trwProbe9Cfg { return c }
+
+func trwProbe9Size(c *trwProbe9Cfg) int { cc := *trwProbe9Id(c); return cc.n }
+
+// Limit: a helper copying a struct that holds a lock is not followed (docs/limits.md, TryLock and error-returning acquires).
+// +checklocksacquire:t.mu
+func trwProbe9TryD(t *trwProbe9T, cfg *trwProbe9Cfg, c bool) bool { // +checklocksfail=incompatible return states (first: &({param:t}.mu) exclusively, second: no locks held)
+	t.mu.Lock()
+	if c {
+		return true
+	}
+	t.mu.Unlock()
+	_ = trwProbe9Size(cfg)
+	return false // +checklocksfail=lock t.mu (&({param:t}.mu)) not held exclusively (locks: no locks held)
+}
+
+func trwProbe9CallerD(t *trwProbe9T, cfg *trwProbe9Cfg, c bool) { // +checklocksfail=incompatible return states (first: &({param:t}.mu) exclusively, second: no locks held)
+	if !trwProbe9TryD(t, cfg, c) {
+		return // +checklocksfail=return with unexpected locks held (locks: &({param:t}.mu) exclusively)
+	}
+	t.v++
+	t.mu.Unlock()
 }

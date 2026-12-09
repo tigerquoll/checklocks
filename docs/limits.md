@@ -147,15 +147,18 @@ is also reported as a mismatched unlock.
     `+checklocksacquire` and its body shows that it returns `true`, or a nil error,
     pointer or interface, whenever it holds the lock; a caller that tests the result where
     it calls the wrapper then drops the lock on the failure branch. The body is judged
-    from the calls it can see: a call through an interface or a function value, a call
-    given a function value or a value of a type parameter (directly, or through a pointer,
-    slice, array, map or channel), a `go` statement in the wrapper, a call to a function
-    marked `+checklocksignore`, and a call to an unannotated function whose body is not in
-    the package or may take a lock count as taking the lock, so a wrapper that makes such
-    a call on its failure path is not followed. A function annotated with the locks it
-    holds on entry or exit is taken at its word, so a lock taken through it is not seen
-    when it runs a function value it reaches another way: from a struct field, an
-    interface, or a package variable.
+    from the calls it can see: a call through an interface or a function value (other than
+    a method value whose receiver it can name), a method expression, a call given a
+    function value or a value of a type parameter (directly, or through a pointer, slice,
+    array, map or channel), a `go` statement in the wrapper, a call to a function marked
+    `+checklocksignore`, a call to an unannotated function whose body is not in the
+    package or may take a lock, and any write, copy or conversion of a lock, or of a value
+    holding one, other than through its lock methods, count as taking the lock, so a
+    wrapper that does such a thing on its failure path is not followed. A function
+    annotated with the locks it holds on entry or exit is taken at its word, so a lock
+    taken through it is not seen when it runs a function value it reaches another way:
+    from a struct field, an interface, or a package variable. Lock state kept outside the
+    lock's own value, such as in a package variable, is not seen.
 *   Such a result is followed only when it is tested directly, as in `if w.TryLock()`,
     `if !w.TryLock()` or `if err := w.Prepare(); err != nil`. A result kept and tested
     after other code, compared with `== false`, returned in a `(T, bool)` pair, passed to

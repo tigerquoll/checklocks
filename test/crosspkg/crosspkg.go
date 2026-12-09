@@ -391,3 +391,18 @@ func TrwVfsctxBackground() context.Context {
 	TrwVfsctxOnce.Do(func() { TrwVfsctxBg = context.Background() })
 	return TrwVfsctxBg
 }
+
+// +checklockslocktype
+type TrwProbe5FlagLock struct{ Held bool }
+
+func (l *TrwProbe5FlagLock) Lock()   { l.Held = true }
+func (l *TrwProbe5FlagLock) Unlock() { l.Held = false }
+
+type TrwProbe8M struct {
+	Mu sync.Mutex
+	// +checklocks:Mu
+	V int
+}
+
+// +checklocksrelease:m.Mu
+func TrwProbe8Release(m *TrwProbe8M) { m.Mu.Unlock() }

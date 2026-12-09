@@ -182,6 +182,10 @@ func (pc *passContext) acquiresOnSuccess(fn *ssa.Function, lff *lockFunctionFact
 		}
 		tested, _ := pc.testedAcquire(b)
 		for _, inst := range b.Instrs {
+			if pc.writesLock(inst) {
+				out[anyKey] = lockPath{} // a lock's state written without a call
+				continue
+			}
 			ci, ok := inst.(ssa.CallInstruction)
 			if !ok {
 				continue

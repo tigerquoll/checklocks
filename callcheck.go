@@ -45,6 +45,9 @@ func (pc *passContext) lockFree(fn *ssa.Function, pkg *ssa.Package, free map[*ss
 	}
 	for _, b := range fn.Blocks {
 		for _, inst := range b.Instrs {
+			if pc.writesLock(inst) {
+				return false
+			}
 			ci, ok := inst.(ssa.CallInstruction)
 			if !ok {
 				continue
@@ -92,7 +95,8 @@ func hasFuncArg(common *ssa.CallCommon) bool {
 	return false
 }
 
-// carriesFunc reports whether a value of type t is, or reaches through elements, a function.
+// carriesFunc reports whether a value of type t may be, or reach through elements, a function;
+// a type parameter counts whatever its constraint.
 func carriesFunc(t types.Type, seen map[types.Type]bool) bool {
 	if seen[t] {
 		return false
@@ -151,6 +155,9 @@ func (pc *passContext) tryWrapEffect(ci ssa.CallInstruction, common *ssa.CallCom
 	if !ok {
 		return nil, nil, true
 	}
+	if fv := callee.Prog.FuncValue(obj); fv == nil || callee != fv && callee.Origin() != fv {
+		return nil, nil, true // a thunk or wrapper: its annotation may name another receiver
+	}
 	var clff lockFunctionFacts
 	pc.importLockFunctionFacts(obj, &clff)
 	if clff.Ignore || hasFuncArg(common) {
@@ -178,4 +185,41 @@ func (pc *passContext) tryWrapEffect(ci ssa.CallInstruction, common *ssa.CallCom
 		}
 	}
 	return gain, lose, false
+}
+
+// writesLock reports whether inst, other than a call, uses a lock, a pointer to one, or a
+// value holding one: such code may take a lock without a call.
+func (pc *passContext) writesLock(inst ssa.Instruction) bool {
+	if _, ok := inst.(ssa.CallInstruction); ok {
+		return false
+	}
+	for _, op := range inst.Operands(nil) {
+		if *op != nil && pc.holdsLock((*op).Type(), true) {
+			return true
+		}
+	}
+	return false
+}
+
+// holdsLock reports whether t is a lock type, a pointer to one when top, or a struct or
+// array holding one by value.
+func (pc *passContext) holdsLock(t types.Type, top bool) bool {
+	t = types.Unalias(t)
+	if _, ptr := t.(*types.Pointer); ptr && !top {
+		return false
+	}
+	if isLockTypeIn(pc.pass, t) {
+		return true
+	}
+	switch u := t.Underlying().(type) {
+	case *types.Struct:
+		for i := range u.NumFields() {
+			if pc.holdsLock(u.Field(i).Type(), false) {
+				return true
+			}
+		}
+	case *types.Array:
+		return pc.holdsLock(u.Elem(), false)
+	}
+	return false
 }
