@@ -308,6 +308,7 @@ func (vfs *TrwT5VFS) lockMounts() { vfs.mountMu.Lock() }
 // +checklocksrelease:vfs.mountMu
 func (vfs *TrwT5VFS) unlockMounts() { vfs.mountMu.Unlock() }
 
+// Limit: not one of the two followed wrapper forms (docs/limits.md, TryLock and error-returning acquires).
 // +checklocksacquire:d.Mu
 func (vfs *TrwT5VFS) PrepareDeleteDentry(d *TrwT5Dentry) error {
 	vfs.lockMounts()

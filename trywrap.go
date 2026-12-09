@@ -16,47 +16,15 @@ package checklocks
 
 import (
 	"go/constant"
-	"go/token"
 	"go/types"
-	"maps"
 	"slices"
 
 	"golang.org/x/tools/go/ssa"
 )
 
 // An annotated acquirer that takes its lock only on success is applied at a call as taking it
-// whatever it returned. Where the body returns the success value (true, or nil) on every path
-// that may hold the lock, its facts say so and a caller testing the result drops it on failure.
-
-// heldKeys is the set of locks a path may hold, by key; anyKey stands for every lock.
-type heldKeys map[pathKey]lockPath
-
-const anyKey pathKey = "*"
-
-// mayHold reports whether a path holding h may hold the lock at p: one of h is p, or may be
-// the same lock under another name.
-func (h heldKeys) mayHold(p lockPath) bool {
-	if _, ok := h[anyKey]; ok {
-		return true
-	}
-	for k, q := range h {
-		if k == p.Key() || mayAlias(q, p) {
-			return true
-		}
-	}
-	return false
-}
-
-// mayAlias reports whether two lock paths may name the same lock. Paths that end in
-// different fields name different memory; any other pair may be one lock.
-func mayAlias(a, b lockPath) bool {
-	if len(a.steps) == 0 || len(b.steps) == 0 {
-		return true
-	}
-	x, y := a.steps[len(a.steps)-1], b.steps[len(b.steps)-1]
-	fieldStep := func(s lockStep) bool { return s.kind == stepFieldAddr && s.field != nil }
-	return !fieldStep(x) || !fieldStep(y) || x.field.Name() == y.field.Name()
-}
+// whatever it returned. For the two closed forms below, its facts say so and a caller testing
+// the result drops the lock on failure.
 
 // deriveTryWraps marks the annotated acquirers whose acquire holds only on success. It runs
 // before the scan, so callers walked first see the same facts as callers walked later.
@@ -93,29 +61,6 @@ func successResult(sig *types.Signature) (isBool, ok bool) {
 	return false, false
 }
 
-// returnedValue returns result i of ret, looking through the result slot a function with
-// defers returns from: a load of a local whose address is not taken returns the value
-// last stored to it in ret's block.
-func returnedValue(ret *ssa.Return, i int) ssa.Value {
-	v := ret.Results[i]
-	load, ok := v.(*ssa.UnOp)
-	if !ok || load.Op != token.MUL {
-		return v
-	}
-	slot, ok := load.X.(*ssa.Alloc)
-	if !ok || slot.Heap {
-		return v
-	}
-	instrs := ret.Block().Instrs
-	at := slices.Index(instrs, ssa.Instruction(load))
-	for j := at - 1; j >= 0; j-- {
-		if st, ok := instrs[j].(*ssa.Store); ok && st.Addr == ssa.Value(slot) {
-			return st.Val
-		}
-	}
-	return v
-}
-
 // isSuccessConst reports whether v is the success constant of its result kind.
 func isSuccessConst(v ssa.Value, isBool bool) bool {
 	c, ok := v.(*ssa.Const)
@@ -128,9 +73,9 @@ func isSuccessConst(v ssa.Value, isBool bool) bool {
 	return c.IsNil()
 }
 
-// acquiresOnSuccess proves that fn, which releases no lock it holds on entry, returns the
-// success value on every path that may hold an acquired lock, and takes one on some path.
-// A deferred acquire or an unnamed lock gives no proof.
+// acquiresOnSuccess reports whether fn, which releases no lock held on entry, is a one-block
+// forwarder of a TryLock or a function whose guards are all results and whose every return
+// gives the success value or nil at each guard. A defer, go or recover refuses both.
 func (pc *passContext) acquiresOnSuccess(fn *ssa.Function, lff *lockFunctionFacts) bool {
 	acquired := lff.acquireSet()
 	if len(acquired) == 0 {
@@ -142,13 +87,46 @@ func (pc *passContext) acquiresOnSuccess(fn *ssa.Function, lff *lockFunctionFact
 		}
 	}
 	isBool, ok := successResult(fn.Signature)
+	if !ok || fn.Recover != nil {
+		return false
+	}
+	for _, b := range fn.Blocks {
+		for _, inst := range b.Instrs {
+			switch inst.(type) {
+			case *ssa.Defer, *ssa.Go:
+				return false
+			}
+		}
+	}
+	return pc.isForwarder(fn, acquired, isBool) || isNilRooted(fn, acquired, isBool)
+}
+
+// isForwarder reports whether fn is `return <guard>.TryLock()` in one block, where the guard
+// is the lock the TryLock names and is not a result.
+func (pc *passContext) isForwarder(fn *ssa.Function, acquired map[string]functionGuardInfo, isBool bool) bool {
+	if !isBool || len(fn.Blocks) != 1 || len(acquired) != 1 {
+		return false
+	}
+	b := fn.Blocks[0]
+	ret, ok := b.Instrs[len(b.Instrs)-1].(*ssa.Return)
+	if !ok || len(ret.Results) == 0 {
+		return false
+	}
+	c, ok := ret.Results[len(ret.Results)-1].(*ssa.Call)
 	if !ok {
 		return false
 	}
-	// A deferred call that may recover returns through fn.Recover, which this walk does not
-	// visit; without one, every return is a Return reached from the entry.
-	if fn.Recover != nil && !(&relockEngine{pc: pc}).deferSafe(fn) {
+	if _, ok := tryLockRecv(pc, &c.Call); !ok || !tryLockShape(&c.Call) {
 		return false
+	}
+	for _, inst := range b.Instrs {
+		switch inst.(type) {
+		case *ssa.FieldAddr, *ssa.DebugRef:
+		default:
+			if inst != ssa.Instruction(c) && inst != ssa.Instruction(ret) {
+				return false
+			}
+		}
 	}
 	ls := newLockState()
 	for _, p := range fn.Params {
@@ -158,159 +136,46 @@ func (pc *passContext) acquiresOnSuccess(fn *ssa.Function, lff *lockFunctionFact
 		p, _ := rv.valueAndObject(ls)
 		return ls.aliasPath(p)
 	}
-	names := slices.Sorted(maps.Keys(acquired))
+	for _, g := range acquired {
+		if _, isRet := g.Resolver.(*returnGuard); isRet {
+			return false
+		}
+		rv := g.Resolver.resolveStatic(pc, ls, fn, ret)
+		recv, _ := tryLockRecv(pc, &c.Call)
+		return rv.valid() && pathOf(makeResolvedValue(recv, nil)).Key() == pathOf(rv).Key()
+	}
+	return false
+}
 
-	// returned is the TryLock call a block returns directly; its lock is judged at the return.
-	returned := make(map[*ssa.Call]bool)
-	for _, b := range fn.Blocks {
-		if ret, ok := b.Instrs[len(b.Instrs)-1].(*ssa.Return); ok && len(ret.Results) > 0 {
-			if c, ok := ret.Results[len(ret.Results)-1].(*ssa.Call); ok && c.Block() == b && isBool {
-				if _, ok := tryLockRecv(pc, &c.Call); ok && tryLockShape(&c.Call) {
-					returned[c] = true
-				}
-			}
+// isNilRooted reports whether every guard of fn is a result and every return gives the success
+// constant, or nil at each guard's result, with at least one success return.
+func isNilRooted(fn *ssa.Function, acquired map[string]functionGuardInfo, isBool bool) bool {
+	for _, g := range acquired {
+		if _, isRet := g.Resolver.(*returnGuard); !isRet {
+			return false
 		}
 	}
-
-	cyc := cycleBlocks(fn)
-	free := make(map[*ssa.Function]bool)
-	failed := false
-	transfer := func(b *ssa.BasicBlock, in heldKeys) heldKeys {
-		out := maps.Clone(in)
-		if out == nil {
-			out = heldKeys{}
-		}
-		tested, _ := pc.testedAcquire(b)
-		for _, inst := range b.Instrs {
-			if pc.writesLock(inst) {
-				out[anyKey] = lockPath{} // a lock's state written without a call
-				continue
-			}
-			ci, ok := inst.(ssa.CallInstruction)
-			if !ok {
-				continue
-			}
-			if _, isGo := ci.(*ssa.Go); isGo {
-				out[anyKey] = lockPath{} // the goroutine may take any lock and keep it
-				continue
-			}
-			_, deferred := ci.(*ssa.Defer)
-			common := ci.Common()
-			if c := pc.boundCall(ci); c != nil {
-				common = c
-			}
-			gain, lose, all := pc.tryWrapEffect(ci, common, ls, pathOf, free)
-			if all || (deferred && len(gain) > 0) {
-				if deferred {
-					failed = true
-				}
-				out[anyKey] = lockPath{}
-				continue
-			}
-			if deferred {
-				continue // a deferred release may only make fewer locks held
-			}
-			if c, ok := ci.(*ssa.Call); ok && (returned[c] || tested.call == c) {
-				continue // judged at the return, or taken on the success edge
-			}
-			for _, p := range lose {
-				if mustName(p, cyc) {
-					delete(out, p.Key())
-				}
-			}
-			for _, p := range gain {
-				out[p.Key()] = p
-			}
-		}
-		return out
-	}
-	edge := func(b, succ *ssa.BasicBlock, out heldKeys) heldKeys {
-		rt, ok := pc.testedAcquire(b)
-		if !ok || succ != rt.success {
-			return out
-		}
-		p := pathOf(makeResolvedValue(rt.recv, nil))
-		e := maps.Clone(out)
-		e[p.Key()] = p
-		return e
-	}
-
-	// Forward may-hold flow to a fixpoint; sets only grow.
-	in := map[*ssa.BasicBlock]heldKeys{fn.Blocks[0]: {}}
-	work := []*ssa.BasicBlock{fn.Blocks[0]}
-	outs := make(map[*ssa.BasicBlock]heldKeys)
-	for len(work) > 0 && !failed {
-		b := work[0]
-		work = work[1:]
-		out := transfer(b, in[b])
-		outs[b] = out
-		for _, succ := range b.Succs {
-			e := edge(b, succ, out)
-			cur, seen := in[succ]
-			grown := !seen
-			if cur == nil {
-				cur = heldKeys{}
-			}
-			for k, p := range e {
-				if _, ok := cur[k]; !ok {
-					cur[k], grown = p, true
-				}
-			}
-			in[succ] = cur
-			if grown && !slices.Contains(work, succ) {
-				work = append(work, succ)
-			}
-		}
-	}
-	if failed {
-		return false
-	}
-
-	takes := false
+	success := false
 	for _, b := range fn.Blocks {
 		ret, ok := b.Instrs[len(b.Instrs)-1].(*ssa.Return)
-		out, reached := outs[b]
-		if !ok || !reached || len(ret.Results) == 0 {
+		if !ok {
 			continue
 		}
-		v := returnedValue(ret, len(ret.Results)-1)
-		success := isSuccessConst(v, isBool)
-		for _, name := range names {
-			g := acquired[name]
-			if rg, ok := g.Resolver.(*returnGuard); ok {
-				if rg.Index >= len(ret.Results) {
-					return false
-				}
-				if isNilConst(returnedValue(ret, rg.Index)) {
-					continue // a nil result holds no lock
-				}
-			}
-			rv := g.Resolver.resolveStatic(pc, ls, fn, ret)
-			if !rv.valid() {
+		if len(ret.Results) == 0 {
+			return false
+		}
+		if isSuccessConst(ret.Results[len(ret.Results)-1], isBool) {
+			success = true
+			continue
+		}
+		for _, g := range acquired {
+			rg := g.Resolver.(*returnGuard)
+			if rg.Index >= len(ret.Results) || !isNilConst(ret.Results[rg.Index]) {
 				return false
 			}
-			gp := pathOf(rv)
-			if c, ok := v.(*ssa.Call); ok && returned[c] {
-				// A false result took nothing, so it holds what the path held before.
-				if out.mayHold(gp) {
-					return false
-				}
-				recv, _ := tryLockRecv(pc, &c.Call)
-				if pathOf(makeResolvedValue(recv, nil)).Key() == gp.Key() {
-					takes = true // held exactly when it returns true
-				}
-				continue
-			}
-			if !out.mayHold(gp) {
-				continue
-			}
-			if !success {
-				return false
-			}
-			takes = true
 		}
 	}
-	return takes
+	return success
 }
 
 // testedTryWrap recognises the If that ends block and decides on the result of a call to a
@@ -398,40 +263,4 @@ func (pc *passContext) tryWrapEdge(block, succ *ssa.BasicBlock, ls *lockState) *
 		delete(s.lockedMutexes, k)
 	}
 	return s
-}
-
-// cycleBlocks returns the blocks of fn that lie on a cycle.
-func cycleBlocks(fn *ssa.Function) map[*ssa.BasicBlock]bool {
-	in := map[*ssa.BasicBlock]bool{}
-	for _, b := range fn.Blocks {
-		seen := map[*ssa.BasicBlock]bool{}
-		work := slices.Clone(b.Succs)
-		for len(work) > 0 {
-			x := work[len(work)-1]
-			work = work[:len(work)-1]
-			if x == b {
-				in[b] = true
-				break
-			}
-			if !seen[x] {
-				seen[x] = true
-				work = append(work, x.Succs...)
-			}
-		}
-	}
-	return in
-}
-
-// mustName reports whether p names one lock wherever the function is: a root that is not
-// a value defined on a cycle, reached by field addresses only.
-func mustName(p lockPath, cyc map[*ssa.BasicBlock]bool) bool {
-	if pathHasValue(p, func(b *ssa.BasicBlock) bool { return cyc[b] }) {
-		return false
-	}
-	for _, s := range p.steps {
-		if s.kind != stepFieldAddr {
-			return false
-		}
-	}
-	return true
 }

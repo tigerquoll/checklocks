@@ -241,7 +241,23 @@ from it is not seen; the bullet "The skipping constant is recognised"): flag
 rule, 24 of 27 nats rows. Not signed: L-hidden's part "handed another value of
 the receiver's type". It buys 0 rows, so it is a Limit, closed when the flag
 rule is next touched. A probe is a finding only if base still reports it with
-the seen lock operations deleted, or a check the rule names should have fired. A
-rule moves onto the shared check, with its arm, when a task touches it. A tree
-row that an arm silences reopens it: remove the arm, do not narrow it. The scans
-that only add exclusions keep the reporting default.
+the seen lock operations deleted, or a check the rule names should have fired.
+When a task touches a rule, the rule, with its arm, becomes a closed form: it
+lists the instructions a function may contain, and anything else is base. It
+does not list what it distrusts. A tree row that an arm silences reopens it:
+remove the arm, do not narrow it. The scans that only add exclusions keep the
+reporting default.
+
+**A lock's own methods (owner-signed 2026-12-09).** A lock type's own methods do
+what their names say: its `TryLock` holds the lock exactly when it returns true.
+This states what the main walk already assumes of a `TryLock` it sees called;
+the forwarder form of a try-wrapper relies on it. Price: no row.
+
+**A nil result on failure (owner-signed 2026-12-09).** When every failed return
+of an acquirer gives the nil constant as the root of its guard, a caller drops
+that guard on the failure branch. A lock the acquirer holds under another name
+there is for its own return to report; a force or ignore mark on that return
+hides it. A lock taken in code the walk cannot see, such as through a function
+value, an interface call or a package variable, is not reported there either.
+Price: one gVisor row (pkg/tcpip/transport/tcp/accept.go:654) and the wording of
+accept.go:437.
