@@ -187,8 +187,8 @@ value is not seen; a call named Wait in any of these forms is.
     struct.
 *   Release-first changes the answer only for acquires and releases today's
     derivation sees. A lock taken or released inside a function or interface
-    method handed part of the receiver, a parameter or nothing from it is not
-    seen, wherever it stands. Three exceptions keep the report: handing the
+    method handed the receiver, part of it, a parameter or nothing from it is
+    not seen, wherever it stands. Three exceptions keep the report: handing the
     lock's own address to a call anywhere in a method that unlocks and relocks
     the lock, or before the first lock in a goroutine the method starts; and, in
     such a goroutine before its first lock, handing on the receiver itself or
@@ -206,3 +206,39 @@ value is not seen; a call named Wait in any of these forms is.
 
 `-checklocks.synthexcludes` (default true) turns the derivation on;
 `-checklocks.synthexcludes=false` turns it off.
+
+## Exceptions under the trust base
+
+**Derived exclusions (owner-signed 2026-12-09).** The rules that remove or
+narrow a derived exclusion (spawn-only: a method whose lock use is only in
+goroutines it starts, the bullet "For a method whose lock use is only in
+goroutines it starts"; release-first: a method that unlocks and relocks, the
+bullet "Release-first changes the answer"; flag rule: a method that touches its
+lock only under a bool parameter, the bullet "The skipping constant is
+recognised") predate this rule and stay frozen. For them the trust base reads
+"take or release", with one exception in five arms (an arm is one case in which
+a rule lets code it cannot read pass): code the rule does not read (a call,
+defer or `go`) is taken not to touch the receiver's lock. Prices are the rows a
+strict build with no body proofs brings back at a023025: 187 of the 190 removed
+(re-checked false on 2026-12-09: 80 of 187 rows read, every callee checked, 0
+true). (1) alias axiom (code handed nothing derived from the receiver is assumed
+not to lock it; the bullet "Code handed nothing derived from the receiver"), (2)
+before-spawn (blocking before the `go` statement is not checked; the bullet
+"Blocking before the spawn is not checked"), (3) "not seen to release" in a
+started goroutine (before its first lock, a goroutine that hands on only part of
+the receiver, a value loaded from it, or stores or sends it; the bullet "A
+goroutine keeps the report"): spawn-only, 11 rows together (nats 8, grpc 2,
+gVisor 1); arm 3 alone holds all 11. (4) Limit (a) "taken or released",
+including a function handed the whole receiver (a lock taken or released in code
+handed the receiver, part of it, a parameter or nothing from it is not seen; the
+bullet "Release-first changes the answer"): release-first, 152 rows (nats 151,
+gVisor 1). (5) L-hidden (under the skipping value, a lock taken in a function
+handed part of the receiver, another value of the receiver's type or nothing
+from it is not seen; the bullet "The skipping constant is recognised"): flag
+rule, 24 of 27 nats rows. Not signed: L-hidden's part "handed another value of
+the receiver's type". It buys 0 rows, so it is a Limit, closed when the flag
+rule is next touched. A probe is a finding only if base still reports it with
+the seen lock operations deleted, or a check the rule names should have fired. A
+rule moves onto the shared check, with its arm, when a task touches it. A tree
+row that an arm silences reopens it: remove the arm, do not narrow it. The scans
+that only add exclusions keep the reporting default.
