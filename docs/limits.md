@@ -345,7 +345,10 @@ function clears it.
 ## Limits described with their analyzers
 
 *   Objects under construction: [Limits](construction.md#limits).
-*   The hierarchy check: [Scope](lockorder.md#scope).
+*   The hierarchy check: [Scope](lockorder.md#scope). Two shapes are not reported: a child held
+    while its parent is locked inside a called function, and a parent reached by a loop up the
+    parent edge. Declaring a class `+lockhierarchical` also turns off its plain same-class rule,
+    with or without `-lockorder.hierarchy`.
 *   `lockblocking` through an interface or a function-valued field:
     [lockblocking Scope](lockblocking.md#scope).
 *   Range-over-func bodies: the known false negative in

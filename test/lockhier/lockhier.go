@@ -144,6 +144,32 @@ func (q *Queue) siblingThroughParent() {
 	q.Unlock()
 }
 
+// childThenParentInCallee holds the child while a called function locks the parent.
+// Limit: the hierarchy check does not see a parent locked in a called function (docs/limits.md).
+func (q *Queue) childThenParentInCallee() {
+	q.RLock()
+	defer q.RUnlock()
+	if q.parent != nil {
+		q.parent.removeChild()
+	}
+}
+
+func (q *Queue) removeChild() {
+	q.Lock()
+	q.Unlock()
+}
+
+// childThenAncestorLoop holds the child while a loop locks each ancestor.
+// Limit: the hierarchy check does not follow a loop up the parent edge (docs/limits.md).
+func (q *Queue) childThenAncestorLoop() {
+	q.Lock()
+	defer q.Unlock()
+	for p := q.parent; p != nil; p = p.parent {
+		p.Lock()
+		p.Unlock()
+	}
+}
+
 // +lockorderignore
 func (q *Queue) ignored() {
 	q.Lock()
