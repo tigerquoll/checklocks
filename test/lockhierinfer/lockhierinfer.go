@@ -16,6 +16,7 @@
 // from its one self-typed field, run with -lockorder.hierarchy and -lockorder.hierarchyinfer.
 //
 // +lockhierarchical:Node
+// +lockhierarchical:G
 package lockhierinfer
 
 import "sync"
@@ -24,4 +25,11 @@ import "sync"
 type Node struct {
 	mu     sync.Mutex
 	parent *Node
+}
+
+// +lockclass:G
+type Gen[T any] struct {
+	mu     sync.Mutex
+	parent *Gen[T]
+	v      T
 }

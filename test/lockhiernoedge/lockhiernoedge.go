@@ -16,6 +16,9 @@
 // parent edge, run with -lockorder.hierarchy.
 //
 // +lockhierarchical:Bare
+// +lockhierarchical:R
+// +lockhierarchical:D
+// +lockhierarchical:AL
 package lockhiernoedge
 
 import (
@@ -37,3 +40,46 @@ type Bare struct { // +lockorderfail=cannot check the direction
 type Tree struct { // +lockorderfail=cannot check the direction
 	mu sync.Mutex
 }
+
+// Root and Leaf are one hierarchical class; only Leaf has the edge, so the direction check
+// runs on the class and neither type is warned.
+//
+// +lockclass:R
+type Root struct {
+	mu       sync.Mutex
+	children []*Leaf
+}
+
+// +lockclass:R
+type Leaf struct {
+	mu sync.Mutex
+
+	// +lockhierarchyedge
+	parent *Root
+}
+
+// +lockclass:D
+type Base struct {
+	mu sync.Mutex
+
+	// +lockhierarchyedge
+	parent *Base
+}
+
+// Derived is not a struct type spec, so it is not a candidate.
+//
+// +lockclass:D
+type Derived Base
+
+// +lockclass:AL
+type Real struct {
+	mu sync.Mutex
+
+	// +lockhierarchyedge
+	parent *Real
+}
+
+// Al is an alias of Real, so it is not a candidate.
+//
+// +lockclass:AL
+type Al = Real

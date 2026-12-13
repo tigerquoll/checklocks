@@ -14,10 +14,10 @@
 
 // Hierarchical ordering within a single class.
 //
-// A hierarchical class is exempt from the same-class rule because instances of it nest
-// legitimately: a tree walks itself. What the class-level check cannot see is the DIRECTION
-// of that nesting. Both sides are the same class, so parent-then-child and child-then-parent
-// are indistinguishable to it, and only one of them is safe.
+// A hierarchical class is exempt from the same-class rule while this check runs, because
+// instances of it nest legitimately: a tree walks itself. What the class-level check cannot
+// see is the DIRECTION of that nesting. Both sides are the same class, so parent-then-child
+// and child-then-parent are indistinguishable to it, and only one of them is safe.
 //
 // This recovers the direction from the structure. The edge from an instance to its parent is
 // a field, so an acquisition whose receiver was reached through that field of an instance
@@ -108,7 +108,7 @@ func edgeFieldName(st *ast.StructType, obj *types.TypeName) string {
 	for i := 0; i < st2.NumFields(); i++ {
 		field := st2.Field(i)
 		fieldNamed, ok := namedOf(field.Type())
-		if !ok || fieldNamed != named {
+		if !ok || fieldNamed.Origin() != named.Origin() {
 			continue
 		}
 		if found != "" {
@@ -315,28 +315,52 @@ func stripParentField(v ssa.Value, field int) (ssa.Value, bool) {
 	return nil, false
 }
 
-// reportHierarchyWithoutEdge warns at each struct type of the package whose class is
-// hierarchical but that has no parent edge, since the direction check cannot run on it.
+// reportHierarchyWithoutEdge warns at each struct type of a hierarchical class when no
+// struct type of that class in the package has a parent edge, since the direction check
+// cannot run on the class.
 func (pc *lockOrderContext) reportHierarchyWithoutEdge() {
 	if !enableHierarchy {
 		return
 	}
-	scope := pc.pass.Pkg.Scope()
-	for _, name := range scope.Names() {
-		obj, ok := scope.Lookup(name).(*types.TypeName)
-		if !ok {
+	type candidate struct {
+		ts    *ast.TypeSpec
+		class string
+	}
+	var candidates []candidate
+	hasEdge := make(map[string]bool)
+	for _, f := range pc.pass.Files {
+		for _, decl := range f.Decls {
+			d, ok := decl.(*ast.GenDecl)
+			if !ok || d.Tok != token.TYPE {
+				continue
+			}
+			for _, spec := range d.Specs {
+				ts, ok := spec.(*ast.TypeSpec)
+				if !ok {
+					continue
+				}
+				if _, ok := ts.Type.(*ast.StructType); !ok {
+					continue
+				}
+				obj, ok := pc.pass.TypesInfo.Defs[ts.Name].(*types.TypeName)
+				if !ok || obj.IsAlias() {
+					continue
+				}
+				var cf classFact
+				if !pc.pass.ImportObjectFact(obj, &cf) || !pc.order.hierarchical[cf.Class] {
+					continue
+				}
+				if pc.pass.ImportObjectFact(obj, &hierarchyEdgeFact{}) {
+					hasEdge[cf.Class] = true
+				}
+				candidates = append(candidates, candidate{ts, cf.Class})
+			}
+		}
+	}
+	for _, c := range candidates {
+		if hasEdge[c.class] {
 			continue
 		}
-		if _, ok := obj.Type().Underlying().(*types.Struct); !ok {
-			continue
-		}
-		var cf classFact
-		if !pc.pass.ImportObjectFact(obj, &cf) || !pc.order.hierarchical[cf.Class] {
-			continue
-		}
-		if pc.pass.ImportObjectFact(obj, &hierarchyEdgeFact{}) {
-			continue
-		}
-		pc.maybeFail(obj.Pos(), "%s is declared +lockhierarchical but type %s has no single parent edge field: -lockorder.hierarchy cannot check the direction of its nesting", cf.Class, name)
+		pc.maybeFail(c.ts.Pos(), "%s is declared +lockhierarchical but type %s has no single parent edge field: -lockorder.hierarchy cannot check the direction of its nesting; mark its parent field +lockhierarchyedge", c.class, c.ts.Name.Name)
 	}
 }

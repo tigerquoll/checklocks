@@ -30,7 +30,8 @@ type order struct {
 	// a violation.
 	precedes map[string]map[string]bool
 
-	// hierarchical holds the classes whose locks may nest with each other by design.
+	// hierarchical holds the classes whose locks may nest with each other by design; the
+	// exemption applies only when hierarchyChecked is set.
 	hierarchical map[string]bool
 
 	// hierarchyChecked is whether the direction check runs, which is what lets a

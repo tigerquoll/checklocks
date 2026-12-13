@@ -158,10 +158,12 @@ the type's own type as the parent link when nothing is annotated, which is
 convenient on a code base that has not annotated yet, but a self-typed field is
 not necessarily a parent link. It is used together with `-lockorder.hierarchy`.
 
-With `-lockorder.hierarchy` on, a struct type of a hierarchical class that has
-no single parent edge field is reported at its declaration (`Queue is declared
-+lockhierarchical but type Queue has no single parent edge field`), because the
-direction of its nesting cannot be checked.
+With `-lockorder.hierarchy` on, the struct types of a hierarchical class are
+reported at their declarations when none of them in the package has a single
+parent edge field (`Queue is declared +lockhierarchical but type Queue has no
+single parent edge field: -lockorder.hierarchy cannot check the direction of its
+nesting; mark its parent field +lockhierarchyedge`), because the direction of
+its nesting cannot be checked.
 
 ## Annotations
 

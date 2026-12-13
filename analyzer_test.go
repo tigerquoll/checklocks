@@ -231,8 +231,7 @@ var analyzerCases = []struct {
 		args: []string{"-lockstringer=false", "-lockorder=false", "-lockblocking=false", "-checklocks.inferred=false", "./test/positionless"},
 	},
 	{
-		// The hierarchical direction check is off by default, so its
-		// corpus is the one place it is turned on.
+		// The hierarchical direction check is off by default, so the lockhier corpora turn it on.
 		name: "lockhier",
 		args: []string{"-checklocks=false", "-lockstringer=false", "-lockblocking=false", "-lockorder.hierarchy=true", "./test/lockhier"},
 	},

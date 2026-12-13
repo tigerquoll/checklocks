@@ -74,7 +74,8 @@ The messages this document quotes, by analyzer:
 | `checklocks` | `may require checklocks annotation for mu, used with lock held 95% of the time` | [Suggestions](checklocks.md#suggestions) |
 | `lockorder` | `lockorder skipped this function: checklocks gave up on it (...)`; for a literal, `checklocks gave up on the function around it` | [When checklocks gives up](limits.md#when-checklocks-gives-up) |
 | `lockorder` | `acquiring X (via f) while holding Y: the declared order has X before Y` | [lockorder](lockorder.md#lockorder) |
-| `lockorder` | `acquiring X (via f) while holding X: two locks of one class must not nest` | [lockorder](lockorder.md#lockorder) |
+| `lockorder` | `acquiring X (via f) while holding X: two locks of one class must not nest`, followed by `(X is declared +lockhierarchical, which exempts it only under -lockorder.hierarchy)` when X is hierarchical | [lockorder](lockorder.md#lockorder) |
+| `lockorder` | `X is declared +lockhierarchical but type T has no single parent edge field: -lockorder.hierarchy cannot check the direction of its nesting; mark its parent field +lockhierarchyedge` | [Hierarchical ordering](lockorder.md#hierarchical-ordering) |
 | `lockorder`, `lockblocking` | `(*W).Lock is a lock method of class W with no +checklocksacquire annotation: lockorder and lockblocking do not see the lock it takes` | [Lock wrappers and forwarders](lockorder.md#lock-wrappers-and-forwarders) |
 | `lockorder` | `lock order declarations contain a cycle through class "A" (declared in p, q)` | [Cycles in the declared order](lockorder.md#cycles-in-the-declared-order) |
 | `lockorder` | `invalid lockorder annotation: want "A < B", got ...` | [lockorder](lockorder.md#lockorder) |
