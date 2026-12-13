@@ -39,7 +39,8 @@ Two locks of one class must not nest (`acquiring X (via f) while holding X: two
 locks of one class must not nest`) unless the class is declared in a package doc
 comment in one of two ways:
 
-*   `+lockhierarchical:Name`: instances legitimately nest, as in a tree; see
+*   `+lockhierarchical:Name`: instances legitimately nest, as in a tree; the
+    exemption applies only with `-lockorder.hierarchy` on. See
     [Hierarchical ordering](#hierarchical-ordering).
 *   `+lockorderwithheld:Name`: the code base is known to break the rule and it
     is not enforced yet. This is not an exemption on merit. Write a comment next
@@ -86,9 +87,12 @@ the declarations. The message reads
 
 A class marked `+lockhierarchical` is exempt from the rule that two locks of one
 class must not nest, because instances of it nest legitimately: a tree walks
-itself. What that exemption cannot express is the *direction*. Both sides are
-the same class, so parent-then-child and child-then-parent look identical to a
-class-level check, and only one of them is safe.
+itself. The exemption applies only with `-lockorder.hierarchy` on; with it off,
+nesting two locks of the class is reported, with the note that the declaration
+exempts it only under that flag. What that exemption cannot express is the
+*direction*. Both sides are the same class, so parent-then-child and
+child-then-parent look identical to a class-level check, and only one of them
+is safe.
 
 `-lockorder.hierarchy` recovers the direction from the structure. The link from
 an instance to its parent is a field, so an acquisition whose receiver was
@@ -121,7 +125,8 @@ Taking a child while the parent is held is the sanctioned direction and is
 silent, as is the parent-first idiom, where the parent is consulted with no lock
 held and only then is this instance locked.
 
-`-lockorder.hierarchy` (default **false**) turns the check on.
+`-lockorder.hierarchy` (default **false**) turns the check on, and with it the
+exemption above.
 
 ### Scope
 
@@ -140,7 +145,8 @@ it rests on:
     going up and back down is likewise not reported, since the acquisition is
     not the parent itself.
 *   Mere same-class nesting is never reported here. That is the class-level
-    rule, and for a hierarchical class it is deliberately exempt.
+    rule, and for a hierarchical class it is deliberately exempt while this
+    check runs.
 
 Because the approximation accepts those escapes, it is opt-in rather than
 something an existing user starts seeing without asking. Silence from it is
@@ -151,6 +157,11 @@ The parent edge must be annotated with `+lockhierarchyedge` on the field.
 the type's own type as the parent link when nothing is annotated, which is
 convenient on a code base that has not annotated yet, but a self-typed field is
 not necessarily a parent link. It is used together with `-lockorder.hierarchy`.
+
+With `-lockorder.hierarchy` on, a struct type of a hierarchical class that has
+no single parent edge field is reported at its declaration (`Queue is declared
++lockhierarchical but type Queue has no single parent edge field`), because the
+direction of its nesting cannot be checked.
 
 ## Annotations
 

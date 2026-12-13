@@ -314,3 +314,29 @@ func stripParentField(v ssa.Value, field int) (ssa.Value, bool) {
 	}
 	return nil, false
 }
+
+// reportHierarchyWithoutEdge warns at each struct type of the package whose class is
+// hierarchical but that has no parent edge, since the direction check cannot run on it.
+func (pc *lockOrderContext) reportHierarchyWithoutEdge() {
+	if !enableHierarchy {
+		return
+	}
+	scope := pc.pass.Pkg.Scope()
+	for _, name := range scope.Names() {
+		obj, ok := scope.Lookup(name).(*types.TypeName)
+		if !ok {
+			continue
+		}
+		if _, ok := obj.Type().Underlying().(*types.Struct); !ok {
+			continue
+		}
+		var cf classFact
+		if !pc.pass.ImportObjectFact(obj, &cf) || !pc.order.hierarchical[cf.Class] {
+			continue
+		}
+		if pc.pass.ImportObjectFact(obj, &hierarchyEdgeFact{}) {
+			continue
+		}
+		pc.maybeFail(obj.Pos(), "%s is declared +lockhierarchical but type %s has no single parent edge field: -lockorder.hierarchy cannot check the direction of its nesting", cf.Class, name)
+	}
+}

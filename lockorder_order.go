@@ -33,6 +33,10 @@ type order struct {
 	// hierarchical holds the classes whose locks may nest with each other by design.
 	hierarchical map[string]bool
 
+	// hierarchyChecked is whether the direction check runs, which is what lets a
+	// hierarchical class nest with itself.
+	hierarchyChecked bool
+
 	// withheld holds the classes whose same class rule is not enforced yet.
 	withheld map[string]bool
 
@@ -147,9 +151,9 @@ func (o *order) orders(a, b string) bool {
 // order, and is the single place the policy lives.
 func (o *order) violates(held, acquired string) bool {
 	if held == acquired {
-		// Nesting two locks of one class: by design for a hierarchy, not enforced for a
-		// class whose rule is withheld, a violation otherwise.
-		return !o.hierarchical[held] && !o.withheld[held]
+		// Nesting two locks of one class: by design for a hierarchy while the direction
+		// check runs, not enforced for a class whose rule is withheld, a violation otherwise.
+		return !(o.hierarchyChecked && o.hierarchical[held]) && !o.withheld[held]
 	}
 	// Acquiring upward: the class being taken comes before one that is already held.
 	return o.orders(acquired, held)

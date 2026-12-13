@@ -471,7 +471,11 @@ func (pc *lockOrderContext) checkAcquire(pos token.Pos, acquired, via string, he
 		// acquired, through what, and what was held.
 		key := "order\x00" + acquired + "\x00" + via + "\x00" + held
 		if held == acquired {
-			pc.report(key, pos, "acquiring %s (via %s) while holding %s: two locks of one class must not nest", acquired, via, held)
+			suffix := ""
+			if pc.order.hierarchical[held] {
+				suffix = fmt.Sprintf(" (%s is declared +lockhierarchical, which exempts it only under -lockorder.hierarchy)", held)
+			}
+			pc.report(key, pos, "acquiring %s (via %s) while holding %s: two locks of one class must not nest%s", acquired, via, held, suffix)
 			continue
 		}
 		pc.report(key, pos, "acquiring %s (via %s) while holding %s: the declared order has %s before %s", acquired, via, held, acquired, held)

@@ -195,14 +195,22 @@ func sameClassIsAViolation(a, b *App) {
 	a.Unlock()
 }
 
-// A hierarchical class nests with itself by design: a queue walks its own tree.
-func hierarchicalNestingIsAllowed(q *Queue) {
+// A hierarchical class is exempt from the same-class rule only under -lockorder.hierarchy,
+// which this corpus does not run.
+func hierarchicalNestingReportsWithoutTheFlag(q *Queue) {
 	q.Lock()
 	if q.parent != nil {
-		q.parent.Lock()
+		q.parent.Lock() // +lockorderfail=exempts it only under -lockorder.hierarchy
 		q.parent.Unlock()
 	}
 	q.Unlock()
+}
+
+func hierarchicalTwoQueuesReportWithoutTheFlag(parent, child *Queue) {
+	parent.Lock()
+	child.Lock() // +lockorderfail=exempts it only under -lockorder.hierarchy
+	child.Unlock()
+	parent.Unlock()
 }
 
 // --- releases put the class back --------------------------------------------------------

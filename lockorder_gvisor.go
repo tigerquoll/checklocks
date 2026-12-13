@@ -86,6 +86,7 @@ func runLockOrder(pass *analysis.Pass) (any, error) {
 		order:        newOrder(),
 		check:        checkOrder,
 	}
+	pc.order.hierarchyChecked = enableHierarchy
 	pc.extractLineFailures()
 
 	// Assemble the taxonomy: the declarations in this package, then the ones imported
@@ -104,6 +105,7 @@ func runLockOrder(pass *analysis.Pass) (any, error) {
 
 	// The parent edge of each hierarchical type, for the intra-function direction check.
 	pc.loadHierarchyEdges()
+	pc.reportHierarchyWithoutEdge()
 
 	// Function level annotations.
 	pc.loadFunctionAnnotations()

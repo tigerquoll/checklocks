@@ -23,8 +23,8 @@ import (
 	"golang.org/x/tools/go/ssa"
 )
 
-// yunikornOrder builds the taxonomy the yunikorn scheduler declares, which is the order the
-// runtime checker in its locking package enforces. It is used here to keep the two in step.
+// yunikornOrder builds the taxonomy the yunikorn scheduler declares, as the runtime checker
+// in its locking package has it. The direction check is off, as it is by default.
 func yunikornOrder(t *testing.T) *order {
 	t.Helper()
 	o := newOrder()
@@ -80,19 +80,22 @@ func TestViolates(t *testing.T) {
 	tests := []struct {
 		name           string
 		held, acquired string
+		hierarchy      bool
 		want           bool
 	}{
-		{"downward is allowed", "ClusterContext", "PartitionContext", false},
-		{"downward transitively", "ClusterContext", "UserTracker", false},
-		{"upward is a violation", "Application", "PartitionContext", true},
-		{"upward transitively", "UserTracker", "ClusterContext", true},
-		{"unrelated pair is silent", "Node", "Queue", false},
-		{"unrelated pair is silent either way", "Queue", "Node", false},
-		{"same class nests only for a hierarchy", "Queue", "Queue", false},
-		{"same class is otherwise a violation", "Application", "Application", true},
-		{"same class on an unordered class too", "Node", "Node", true},
+		{"downward is allowed", "ClusterContext", "PartitionContext", false, false},
+		{"downward transitively", "ClusterContext", "UserTracker", false, false},
+		{"upward is a violation", "Application", "PartitionContext", false, true},
+		{"upward transitively", "UserTracker", "ClusterContext", false, true},
+		{"unrelated pair is silent", "Node", "Queue", false, false},
+		{"unrelated pair is silent either way", "Queue", "Node", false, false},
+		{"same class nests for a hierarchy under the direction check", "Queue", "Queue", true, false},
+		{"same class nests for a hierarchy only under the direction check", "Queue", "Queue", false, true},
+		{"same class is otherwise a violation", "Application", "Application", false, true},
+		{"same class on an unordered class too", "Node", "Node", false, true},
 	}
 	for _, tc := range tests {
+		o.hierarchyChecked = tc.hierarchy
 		if got := o.violates(tc.held, tc.acquired); got != tc.want {
 			t.Errorf("%s: violates(%q, %q) = %v, want %v", tc.name, tc.held, tc.acquired, got, tc.want)
 		}

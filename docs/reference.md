@@ -13,7 +13,7 @@ Each analyzer's own flags are namespaced under its name:
 | `-checklocks.wrappers` | true | report diagnostics that have no source position | [Diagnostics with no source position](checklocks.md#diagnostics-with-no-source-position) |
 | `-checklocks.synthexcludes` | true | derive the caller exclusion of a method that takes its own receiver's lock | [Derived exclusions](derived-exclusions.md#derived-exclusions) |
 | `-lockstringer.methods` | empty | comma separated additional method names to treat as lazily evaluated | [lockstringer](lockstringer.md#lockstringer) |
-| `-lockorder.hierarchy` | **false** | also check the direction of nesting within a hierarchical class | [Hierarchical ordering](lockorder.md#hierarchical-ordering) |
+| `-lockorder.hierarchy` | **false** | also check the direction of nesting within a hierarchical class; a `+lockhierarchical` class is exempt from the same-class rule only with it on, and a type of one with no parent edge is warned | [Hierarchical ordering](lockorder.md#hierarchical-ordering) |
 | `-lockorder.hierarchyinfer` | false | with `-lockorder.hierarchy`, treat a field of the type's own type as the parent edge when none is annotated | [Hierarchical ordering](lockorder.md#hierarchical-ordering) |
 | `-lockorder.group` | false | report the call sites of one ordering defect as one diagnostic, with the other sites as related positions | [Grouped reports](reports.md#grouped-reports) |
 | `-lockblocking.group` | false | the same for `lockblocking` | [Grouped reports](reports.md#grouped-reports) |
@@ -47,7 +47,7 @@ Each analyzer's own flags are namespaced under its name:
 | `+checklocksfresh:` | function | a parameter must arrive unpublished | [Objects under construction](construction.md#objects-under-construction) |
 | `+lockclass:` | type | the lock class of the type's locks | [lockorder](lockorder.md#lockorder) |
 | `+lockorder:` | package doc comment | `A < B`: `A` is acquired before `B` | [lockorder](lockorder.md#lockorder) |
-| `+lockhierarchical:` | package doc comment | instances of the class nest | [Hierarchical ordering](lockorder.md#hierarchical-ordering) |
+| `+lockhierarchical:` | package doc comment | instances of the class nest, with `-lockorder.hierarchy` on | [Hierarchical ordering](lockorder.md#hierarchical-ordering) |
 | `+lockorderwithheld:` | package doc comment | the same-class rule is known to be broken and not enforced yet | [lockorder](lockorder.md#lockorder) |
 | `+lockhierarchyedge` | field | the parent link of a hierarchical class | [Hierarchical ordering](lockorder.md#hierarchical-ordering) |
 | `+lockorderignore`, `+lockorderfail` | function or line | ignore, expected failure | [Ignoring and forcing](reports.md#ignoring-and-forcing) |

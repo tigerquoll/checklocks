@@ -236,6 +236,16 @@ var analyzerCases = []struct {
 		name: "lockhier",
 		args: []string{"-checklocks=false", "-lockstringer=false", "-lockblocking=false", "-lockorder.hierarchy=true", "./test/lockhier"},
 	},
+	{
+		// A hierarchical type with no parent edge is warned at its declaration.
+		name: "lockhiernoedge",
+		args: []string{"-checklocks=false", "-lockstringer=false", "-lockblocking=false", "-lockorder.hierarchy=true", "./test/lockhiernoedge"},
+	},
+	{
+		// A single self-typed field is the edge under inference, so nothing is warned.
+		name: "lockhierinfer",
+		args: []string{"-checklocks=false", "-lockstringer=false", "-lockblocking=false", "-lockorder.hierarchy=true", "-lockorder.hierarchyinfer=true", "./test/lockhierinfer"},
+	},
 }
 
 // standaloneOnly lists, per case, the lines only the standalone run reports. It loads
