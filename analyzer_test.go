@@ -319,6 +319,26 @@ func TestAnalyzer(t *testing.T) {
 	}
 }
 
+// TestHierarchyRepeatable requires the hierarchy check to give the same output on every run
+// over a corpus whose held instances differ by branch.
+func TestHierarchyRepeatable(t *testing.T) {
+	bin := filepath.Join(t.TempDir(), "checklocks")
+	if out, err := exec.Command("go", "build", "-o", bin, "./cmd/checklocks").CombinedOutput(); err != nil {
+		t.Fatalf("building the vettool failed: %v\n%s", err, out)
+	}
+	var first string
+	for i := range 8 {
+		cmd := exec.Command("go", "vet", "-vettool="+bin, "-checklocks=false", "-lockstringer=false", "-lockblocking=false", "-lockorder.hierarchy=true", "./test/lockhiercall")
+		cmd.Env = append(os.Environ(), "GOCACHE="+t.TempDir())
+		out, _ := cmd.CombinedOutput()
+		if i == 0 {
+			first = string(out)
+		} else if string(out) != first {
+			t.Fatalf("run %d differs from run 0\nrun 0:\n%s\nrun %d:\n%s", i, first, i, out)
+		}
+	}
+}
+
 // TestAnalyzerAllEnabled runs each case with every analyzer on: a diagnostic one
 // analyzer raises on another's corpus must be marked there.
 func TestAnalyzerAllEnabled(t *testing.T) {

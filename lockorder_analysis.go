@@ -330,13 +330,13 @@ func (pc *lockOrderContext) visitCall(fn *ssa.Function, call ssa.CallInstruction
 					if class != "" {
 						pc.checkAcquire(call.Pos(), class, displayName(callee), cur.held(), summary, report)
 						pc.checkHierarchy(call.Pos(), recv, class, displayName(callee), curInst, report)
-						if pc.hierAcc != nil && pc.order.hierarchical[class] && !slices.Contains(cur.releasedClasses(), class) {
-							owner, _ := lockOwner(pc.pass, recv)
+						key := pc.lockKey(recv)
+						if pc.hierAcc != nil && pc.order.hierarchical[class] && !curInst.dropped(class) {
 							field := -1
-							if i, _, ok := pc.edgeFieldIndex(owner.Type()); ok {
+							if i, _, ok := pc.edgeFieldIndex(key.owner.Type()); ok {
 								field = i
 							}
-							if j, m, ok := hierParamTie(fn, owner, field); ok {
+							if j, m, ok := hierParamTie(fn, key.owner, field); ok {
 								*pc.hierAcc = append(*pc.hierAcc, hierAcquire{Class: class, Param: j, Above: m >= 1})
 							}
 						}
@@ -344,17 +344,11 @@ func (pc *lockOrderContext) visitCall(fn *ssa.Function, call ssa.CallInstruction
 						// acquisition: taking the lock back closes the gap.
 						summary.addAcquire(class, cur.releasedClasses())
 						cur.acquire(class)
-						curInst.acquire(recv, class)
+						curInst.acquire(key, class)
 					}
 				case opRelease:
 					cur.release(class, isReceiver(fn, recv))
-					owner, field := lockOwner(pc.pass, recv)
-					for held := range curInst.held {
-						if o, f := lockOwner(pc.pass, held); o == owner && f == field {
-							delete(curInst.held, held)
-							break
-						}
-					}
+					pc.dropInstance(fn, curInst, pc.lockKey(recv), class)
 				}
 				return
 			}

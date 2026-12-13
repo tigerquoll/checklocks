@@ -35,6 +35,7 @@ import (
 	"go/ast"
 	"go/token"
 	"go/types"
+	"maps"
 	"slices"
 
 	"golang.org/x/tools/go/analysis"
@@ -173,38 +174,107 @@ func (pc *lockOrderContext) edgeFieldIndex(typ types.Type) (int, string, bool) {
 // instanceSet tracks which instances are holding a lock, for the classes where the instance
 // matters. It is kept beside the class set rather than inside it: the class set is what the
 // summaries are built from, and an instance is meaningless outside the function it occurs in.
+//
+// A lock is keyed by the instance that owns it and the lock field, with the number of times
+// it is held, so that two loads of one lock name one entry.
 type instanceSet struct {
-	held map[ssa.Value]string
+	held map[instanceKey]heldInstance
+
+	// released holds the locks of a hierarchical class that this function did not take and
+	// has released since, on an instance that is one of its parameters, with their class.
+	released map[instanceKey]string
+}
+
+// instanceKey is a lock: the instance that owns it, and the lock field, -1 when the instance
+// is the lock or forwards to it.
+type instanceKey struct {
+	owner ssa.Value
+	field int
+}
+
+type heldInstance struct {
+	class string
+	n     int
 }
 
 func newInstanceSet() *instanceSet {
-	return &instanceSet{held: make(map[ssa.Value]string)}
+	return &instanceSet{held: make(map[instanceKey]heldInstance), released: make(map[instanceKey]string)}
 }
 
 // fork copies the set, for the separate paths of a branch.
 func (is *instanceSet) fork() *instanceSet {
-	out := &instanceSet{held: make(map[ssa.Value]string, len(is.held))}
-	for k, v := range is.held {
-		out.held[k] = v
-	}
-	return out
+	return &instanceSet{held: maps.Clone(is.held), released: maps.Clone(is.released)}
 }
 
-// acquire records that an instance's lock has been taken.
-func (is *instanceSet) acquire(v ssa.Value, class string) {
-	if v == nil || class == "" {
+// acquire records that a lock has been taken.
+func (is *instanceSet) acquire(k instanceKey, class string) {
+	if k.owner == nil || class == "" {
 		return
 	}
-	is.held[v] = class
+	is.held[k] = heldInstance{class: class, n: is.held[k].n + 1}
+	delete(is.released, k)
+}
+
+// release records that a lock has been dropped, and says whether it was held.
+func (is *instanceSet) release(k instanceKey) bool {
+	h, ok := is.held[k]
+	if !ok {
+		return false
+	}
+	if h.n <= 1 {
+		delete(is.held, k)
+	} else {
+		is.held[k] = heldInstance{class: h.class, n: h.n - 1}
+	}
+	return true
+}
+
+// dropped says whether a lock of the class is in released.
+func (is *instanceSet) dropped(class string) bool {
+	for _, c := range is.released {
+		if c == class {
+			return true
+		}
+	}
+	return false
 }
 
 // merge folds another set into this one.
 //
-// A value held on either path into a block is treated as held afterwards, which matches how
-// the class set merges and errs towards reporting rather than towards silence.
+// A lock held on either path into a block is treated as held afterwards, as many times as on
+// the path holding it most, which matches how the class set merges and errs towards reporting
+// rather than towards silence. A lock counts as released only when it is on every path.
 func (is *instanceSet) merge(other *instanceSet) {
-	for k, v := range other.held {
-		is.held[k] = v
+	for k, h := range other.held {
+		if h.n > is.held[k].n {
+			is.held[k] = h
+		}
+	}
+	for k := range is.released {
+		if _, ok := other.released[k]; !ok {
+			delete(is.released, k)
+		}
+	}
+}
+
+// lockKey returns the lock a lock operation's receiver names.
+func (pc *lockOrderContext) lockKey(recv ssa.Value) instanceKey {
+	owner, field := lockOwner(pc.pass, recv)
+	return instanceKey{owner: owner, field: field}
+}
+
+// dropInstance releases a lock in the instance set. A lock of a hierarchical class that the
+// set does not hold, on a parameter of fn, is one the caller took, so it is marked released.
+func (pc *lockOrderContext) dropInstance(fn *ssa.Function, is *instanceSet, k instanceKey, class string) {
+	if k.owner == nil || is.release(k) || !pc.order.hierarchical[class] {
+		return
+	}
+	field := -1
+	if i, _, ok := pc.edgeFieldIndex(k.owner.Type()); ok {
+		field = i
+	}
+	if _, hops, ok := hierParamTie(fn, k.owner, field); ok && hops == 0 {
+		is.released[k] = class
 	}
 }
 
@@ -229,15 +299,11 @@ func (pc *lockOrderContext) checkHierarchy(pos token.Pos, acquired ssa.Value, cl
 	if !ok {
 		return
 	}
-	for held, heldClass := range is.held {
-		if heldClass != class {
+	for k, h := range is.held {
+		if h.class != class || k.owner == acquiredOwner {
 			continue
 		}
-		heldOwner, _ := lockOwner(pc.pass, held)
-		if heldOwner == acquiredOwner {
-			continue
-		}
-		if derivesFromParent(acquiredOwner, heldOwner, index) == 0 {
+		if derivesFromParent(acquiredOwner, k.owner, index) == 0 {
 			continue
 		}
 		pc.maybeFail(pos, "acquiring %s through the %s field of an instance whose lock is held (via %s): a hierarchical class must be locked parent first", class, fieldName, via)
@@ -245,8 +311,8 @@ func (pc *lockOrderContext) checkHierarchy(pos token.Pos, acquired ssa.Value, cl
 	}
 }
 
-// hierParamTie ties an instance to a parameter of fn: the parameter itself with no hops, or
-// the parameter reached from through the parent edge, with the hops taken.
+// hierParamTie ties an instance to a parameter of fn: the parameter itself, with no hops, or an
+// instance reached from it through the parent edge, with the number of hops taken.
 func hierParamTie(fn *ssa.Function, v ssa.Value, field int) (param, hops int, ok bool) {
 	v = unwrapConversions(v)
 	for i, p := range fn.Params {
@@ -304,7 +370,7 @@ func (pc *lockOrderContext) checkCalleeHierarchy(fn *ssa.Function, call ssa.Call
 		if !hasEdge {
 			field = -1
 		}
-		if pc.hierAcc != nil && !slices.Contains(cur.releasedClasses(), h.Class) {
+		if pc.hierAcc != nil && !curInst.dropped(h.Class) {
 			if j, m, ok := hierParamTie(fn, arg, field); ok {
 				*pc.hierAcc = append(*pc.hierAcc, hierAcquire{Class: h.Class, Param: j, Above: h.Above || m >= 1})
 			}
@@ -316,11 +382,11 @@ func (pc *lockOrderContext) checkCalleeHierarchy(fn *ssa.Function, call ssa.Call
 		if _, ok := cur.record(); ok && !slices.Contains(cur.held(), h.Class) {
 			continue
 		}
-		for held, heldClass := range curInst.held {
-			if heldClass != h.Class {
+		for k, held := range curInst.held {
+			if held.class != h.Class {
 				continue
 			}
-			owner, _ := lockOwner(pc.pass, held)
+			owner := k.owner
 			if (arg == owner && h.Above) || (arg != owner && derivesFromParent(arg, owner, field) > 0) {
 				pc.maybeFail(call.Pos(), "acquiring %s through the %s field of an instance whose lock is held (via %s): a hierarchical class must be locked parent first", h.Class, fieldName, displayName(callee))
 				reported = append(reported, h.Class)

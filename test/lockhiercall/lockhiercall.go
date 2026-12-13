@@ -252,7 +252,7 @@ func releasedAux(c *Q) {
 	c.mu.Unlock()
 }
 
-// KF: releasing a lock field this function never took leaves the first one held.
+// Releasing a lock field this function never took leaves the other one held.
 //
 // +checklocksignore
 func releasedOtherField(c *Q) {
@@ -334,6 +334,231 @@ func chainD(q *Q) {
 	global.Unlock()
 	q.parent.Lock()
 	q.parent.Unlock()
+}
+
+// F1: read locks released on both arms of a branch, then once more, leave nothing held.
+func e7(o, c *Q, x bool) {
+	o.Lock()
+	c.mu.RLock()
+	c.mu.RLock() // +checklocksfail
+	if x {
+		c.mu.RUnlock()
+	} else {
+		c.mu.RUnlock()
+	}
+	c.mu.RUnlock() // +checklocksfail
+	c.parent.removeChild("")
+	o.Unlock()
+}
+
+// F2: a lock taken on both arms of a branch and released once is not held.
+func e1(o, c *Q, x bool) {
+	o.Lock()
+	if x {
+		c.mu.Lock()
+	} else {
+		c.mu.Lock()
+	}
+	c.mu.Unlock()
+	c.parent.removeChild("")
+	o.Unlock()
+}
+
+// D1: the same, with the parent locked directly.
+func d1(c *Q, x bool) {
+	if x {
+		c.mu.Lock()
+	} else {
+		c.mu.Lock()
+	}
+	c.mu.Unlock()
+	c.parent.mu.Lock()
+	c.parent.mu.Unlock()
+}
+
+// D1b: a read or write lock by mode, released by mode.
+func d1b(c *Q, ro bool) {
+	if ro {
+		c.mu.RLock()
+	} else {
+		c.mu.Lock()
+	}
+	if ro {
+		c.mu.RUnlock()
+	} else {
+		c.mu.Unlock()
+	}
+	c.parent.mu.Lock()
+	c.parent.mu.Unlock()
+}
+
+// D7: read locks released on both arms of a branch, then once more, then the parent.
+func d7(c *Q, x bool) {
+	c.mu.RLock()
+	c.mu.RLock() // +checklocksfail
+	if x {
+		c.mu.RUnlock()
+	} else {
+		c.mu.RUnlock()
+	}
+	c.mu.RUnlock() // +checklocksfail
+	c.parent.mu.Lock()
+	c.parent.mu.Unlock()
+}
+
+// F5: the callee releases its receiver, which the caller took, before it locks above it.
+func (q *Q) m() {
+	q.Unlock()
+	p := q.parent
+	p.Lock()
+	p.Unlock()
+	g := p.parent
+	g.Lock()
+	g.Unlock()
+	q.Lock()
+} // +checklocksfail
+
+func gcall(c *Q) {
+	c.Lock()
+	c.m() // +checklocksfail
+	c.Unlock()
+}
+
+// F6: a plain function releases the caller's child and locks the parent.
+func swap(child, parent *Q) {
+	child.mu.Unlock() // +checklocksfail
+	parent.mu.Lock()
+	parent.mu.Unlock()
+}
+
+func p5(c *Q) {
+	c.mu.Lock()
+	swap(c, c.parent)
+} // +checklocksfail
+
+// RT: the callee releases its receiver and takes it back before it locks the parent.
+func (q *Q) relock() {
+	q.Unlock()
+	q.Lock()
+	q.parent.Lock() // +lockorderfail=parent first
+	q.parent.Unlock()
+} // +checklocksfail
+
+func r1(c *Q) {
+	c.Lock()
+	c.relock() // +lockorderfail=parent first +checklocksfail
+	c.Unlock()
+}
+
+// OP: the callee releases its receiver on one path only.
+func (q *Q) maybeDrop(x bool) {
+	if x {
+		q.Unlock()
+	}
+	q.parent.Lock()
+	q.parent.Unlock()
+}
+
+func r2(c *Q, x bool) {
+	c.Lock()
+	c.maybeDrop(x) // +lockorderfail=parent first
+} // +checklocksfail
+
+// G1: the callee releases one instance's parent, then locks another's.
+func two(a, b *Q) {
+	a.parent.mu.Lock()
+	a.parent.mu.Unlock()
+	b.parent.mu.Lock()
+	b.parent.mu.Unlock()
+}
+
+func g1(a, b *Q) {
+	b.mu.Lock()
+	two(a, b) // +lockorderfail=parent first
+	b.mu.Unlock()
+}
+
+// G3: the callee releases its receiver's parent, then locks the grandparent.
+func (q *Q) upPast() {
+	q.parent.mu.Unlock() // +checklocksfail
+	q.parent.parent.mu.Lock()
+	q.parent.parent.mu.Unlock()
+}
+
+func g3(c *Q) {
+	c.parent.mu.Lock()
+	c.mu.Lock()
+	c.upPast() // +lockorderfail=parent first
+	c.mu.Unlock()
+} // +checklocksfail
+
+// F3: the child is released by an annotated function while another instance is held.
+// Limit: a release through another function is not seen by the check in the caller.
+func p3(o, c *Q) {
+	o.Lock()
+	c.Lock()
+	c.unlockSelf()
+	c.parent.removeChild("") // +lockorderfail=parent first
+	o.Unlock()
+}
+
+// F4: the callee releases its receiver by an annotated function, then locks the parent.
+// Limit: a release through another function is not seen by the check in the caller.
+func (q *Q) handoff() {
+	q.unlockSelf()
+	q.parent.Lock()
+	q.parent.Unlock()
+}
+
+func f2(c *Q) {
+	c.Lock()
+	c.handoff() // +lockorderfail=parent first
+} // +checklocksfail
+
+// U1: the callee releases its receiver by an unannotated function, then locks the parent.
+// Limit: a release through another function is not seen by the check in the caller.
+func (q *Q) drop() { q.mu.Unlock() } // +checklocksfail
+
+func (q *Q) h() {
+	q.drop()
+	q.parent.Lock()
+	q.parent.Unlock()
+}
+
+func u1(c *Q) {
+	c.Lock()
+	c.h() // +lockorderfail=parent first
+} // +checklocksfail
+
+// U2: the caller releases the child by an unannotated function, then calls the parent's.
+// Limit: a release through another function is not seen by the check in the caller.
+func u2(c *Q) {
+	c.Lock()
+	c.drop()
+	c.parent.removeChild("") // +lockorderfail=parent first
+} // +checklocksfail
+
+// G2: the callee releases one instance's parent, then locks another's.
+// Limit: two arguments that alias are not told apart.
+func swap2(d, x *Q) {
+	d.parent.mu.Unlock() // +checklocksfail
+	x.parent.mu.Lock()
+	x.parent.mu.Unlock()
+}
+
+func g2(d, x *Q) {
+	x.mu.Lock()
+	swap2(d, x) // +lockorderfail=parent first
+} // +checklocksfail
+
+// K2c: two read locks released once, then the callee that locks the parent.
+// Limit: the engine counts the read locks as released, so the true report is hidden.
+func k2c(c *Q) {
+	c.mu.RLock()
+	c.mu.RLock() // +checklocksfail
+	c.mu.RUnlock()
+	c.parent.removeChild("")
+	c.mu.RUnlock() // +checklocksfail
 }
 
 // The three calls below reach a function of another package, which locks the parent.

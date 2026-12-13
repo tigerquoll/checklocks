@@ -146,8 +146,13 @@ site holding an instance whose parent the callee locks is reported.
     pointer field, a field of a struct value, conversions, and a loop up the
     chain, where a Phi counts as derived when any incoming value derives.
 *   A call is followed only when its callee is a declared function or method.
-    Generic instances, promoted and bound methods, interface calls and closures
-    are silent.
+    Generic instances, bound method values, method expressions, interface calls
+    and closures are silent. A promoted method is followed as the declared
+    method, but its receiver is the embedded field read again at the call, which
+    does not match a held instance, so it is silent in practice.
+*   A release made through another function, whether annotated, unannotated,
+    ignored or a closure, is not seen by the check across calls, so a later call
+    that locks the parent can be reported.
 *   Mere same-class nesting is never reported here. That is the class-level
     rule, and for a hierarchical class it is deliberately exempt while this
     check runs.
