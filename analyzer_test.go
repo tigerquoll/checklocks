@@ -236,6 +236,11 @@ var analyzerCases = []struct {
 		args: []string{"-checklocks=false", "-lockstringer=false", "-lockblocking=false", "-lockorder.hierarchy=true", "./test/lockhier"},
 	},
 	{
+		// The direction check follows calls and loops up the parent edge, within a package and into another.
+		name: "lockhiercall",
+		args: []string{"-checklocks=false", "-lockstringer=false", "-lockblocking=false", "-lockorder.hierarchy=true", "./test/lockhiercall"},
+	},
+	{
 		// A hierarchical type with no parent edge is warned at its declaration.
 		name: "lockhiernoedge",
 		args: []string{"-checklocks=false", "-lockstringer=false", "-lockblocking=false", "-lockorder.hierarchy=true", "./test/lockhiernoedge"},

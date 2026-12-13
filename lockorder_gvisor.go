@@ -37,6 +37,7 @@ var LockOrderAnalyzer = &analysis.Analyzer{
 		(*hierarchyEdgeFact)(nil),
 		(*orderFact)(nil),
 		(*summaryFact)(nil),
+		(*hierFact)(nil),
 		(*funcFact)(nil),
 	},
 }
@@ -59,6 +60,10 @@ type lockOrderContext struct {
 	// witness collects the waits and the calls that reach one, and is set only for the
 	// extra walk the witness derivation makes.
 	witness *witnessGraph
+
+	// hierAcc collects the hierarchical acquisitions of the function being walked in phase
+	// one; it is nil elsewhere, where nothing is recorded.
+	hierAcc *[]hierAcquire
 
 	// records is the sites with no engine record; see lockorder_engine_state.go.
 	records recordCounts

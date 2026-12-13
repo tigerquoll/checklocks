@@ -253,6 +253,23 @@ func TestSummaryFactMerge(t *testing.T) {
 	}
 }
 
+func TestCanonHierAcquires(t *testing.T) {
+	in := []hierAcquire{{"B", 1, false}, {"A", 0, true}, {"B", 1, false}, {"A", 0, false}, {"A", 2, false}}
+	before := slices.Clone(in)
+	want := []hierAcquire{{"A", 0, false}, {"A", 0, true}, {"A", 2, false}, {"B", 1, false}}
+	got := canonHierAcquires(in)
+	if !slices.Equal(got, want) {
+		t.Errorf("canonHierAcquires = %v, want %v", got, want)
+	}
+	if !slices.Equal(in, before) {
+		t.Errorf("canonHierAcquires changed its input: %v, was %v", in, before)
+	}
+	got[0].Class = "Z"
+	if in[0].Class != "B" || in[3].Class != "A" {
+		t.Errorf("the result aliases the input: %v", in)
+	}
+}
+
 // TestReleasedBeforeIntersectsOnMerge pins the direction the released sets fold in. A class
 // is only released for the call site if every path that acquires it released it first;
 // keeping the union would silence the path that still holds the lock.

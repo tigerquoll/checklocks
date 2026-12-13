@@ -130,20 +130,24 @@ exemption above.
 
 ### Scope
 
-The check is **intraprocedural only**, and off by default. Both follow from what
-it rests on:
+The check follows calls, in the same package and in another, and loops up the
+parent edge, and it is off by default. A function carries a fact naming the
+hierarchical acquisitions it makes on an instance tied to one of its parameters:
+the parameter itself, or the parameter reached through the parent edge. A call
+site holding an instance whose parent the callee locks is reported.
 
-*   It compares *instances*, and instance identity does not survive a summary. A
-    summary records which classes a function may acquire, not which instance
-    they were reached from, so a parent acquired one call deeper cannot be tied
-    back to the child held here. The cross-function case belongs to a runtime
-    checker, which sees instances.
+*   It compares *instances*, and an instance can only be tied to a parameter of
+    the function or to an argument at the call. A lock taken on an instance
+    reached any other way — a function result, a map or slice element, a value
+    this walk cannot tie back — is not recognised and is not reported. Reaching
+    a *sibling* by going up and back down is likewise not reported, since the
+    acquisition is not the parent itself.
 *   Only the value shapes a field read produces are followed: the load of a
-    pointer field, a field of a struct value, and conversions. A parent that
-    arrives by another route — a function result, or a value this walk cannot
-    tie back — is not recognised and is not reported. Reaching a *sibling* by
-    going up and back down is likewise not reported, since the acquisition is
-    not the parent itself.
+    pointer field, a field of a struct value, conversions, and a loop up the
+    chain, where a Phi counts as derived when any incoming value derives.
+*   A call is followed only when its callee is a declared function or method.
+    Generic instances, promoted and bound methods, interface calls and closures
+    are silent.
 *   Mere same-class nesting is never reported here. That is the class-level
     rule, and for a hierarchical class it is deliberately exempt while this
     check runs.

@@ -60,10 +60,10 @@ func vetLines(out []byte) []string {
 
 // walkLogsOf vets the checklocks case under one order and returns the log lines of each module package
 // and the output of vet.
-func walkLogsOf(t *testing.T, bin, order string) (map[string]map[string]bool, []byte) {
+func walkLogsOf(t *testing.T, bin, order string, flags, pkgs []string) (map[string]map[string]bool, []byte) {
 	t.Helper()
 	dir := t.TempDir()
-	args := []string{"vet", "-vettool=" + bin, "-lockstringer=false", "-checklocks.wrappers=false", "./test", "./test/crosspkg", "./test/order", "./test/lockorder"}
+	args := append(append([]string{"vet", "-vettool=" + bin, "-lockstringer=false", "-checklocks.wrappers=false"}, flags...), pkgs...)
 	cmd := exec.Command("go", args...)
 	cmd.Env = append(os.Environ(), "GOCACHE="+t.TempDir(), "CHECKLOCKS_DECISION_LOG="+dir, "CHECKLOCKS_WALK_ORDER="+order)
 	// The exit status is not checked: the output, which holds every report and any build error, is compared across orders instead.
@@ -99,6 +99,17 @@ func walkLogsOf(t *testing.T, bin, order string) (map[string]map[string]bool, []
 
 // TestWalkOrder compares the decision logs and the vet output of the module's packages across successor orders.
 func TestWalkOrder(t *testing.T) {
+	t.Run("base", func(t *testing.T) {
+		checkWalkOrder(t, nil, []string{"./test", "./test/crosspkg", "./test/order", "./test/lockorder"}, []string{testPkg, orderPkg, lockorderPkg})
+	})
+	t.Run("hierarchy", func(t *testing.T) {
+		checkWalkOrder(t, []string{"-lockorder.hierarchy=true"}, []string{"./test/lockhier", "./test/lockhiercall/..."},
+			[]string{modulePrefix + "test/lockhier", modulePrefix + "test/lockhiercall"})
+	})
+}
+
+// checkWalkOrder vets pkgs under every successor order, with each of the required packages logging.
+func checkWalkOrder(t *testing.T, flags, pkgs, required []string) {
 	// The analyzer runs in a subprocess; reading the corpus registers it as an input of this test's cache entry.
 	files := 0
 	if err := filepath.WalkDir("test", func(path string, d fs.DirEntry, err error) error {
@@ -117,8 +128,8 @@ func TestWalkOrder(t *testing.T) {
 		t.Fatalf("building the vettool failed: %v\n%s", err, out)
 	}
 
-	forward, out := walkLogsOf(t, bin, walkOrders[0])
-	for _, pkg := range []string{testPkg, orderPkg, lockorderPkg} {
+	forward, out := walkLogsOf(t, bin, walkOrders[0], flags, pkgs)
+	for _, pkg := range required {
 		if len(forward[pkg]) == 0 {
 			t.Logf("vet output:\n%s", out)
 			t.Fatalf("the forward log of %s is empty", pkg)
@@ -128,7 +139,7 @@ func TestWalkOrder(t *testing.T) {
 	forwardOut := vetLines(out)
 	found := make(map[orderDiff][]string)
 	for _, order := range walkOrders[1:] {
-		logs, out := walkLogsOf(t, bin, order)
+		logs, out := walkLogsOf(t, bin, order, flags, pkgs)
 		if got := vetLines(out); !slices.Equal(got, forwardOut) {
 			t.Errorf("order %q gives different vet output from SSA order\nSSA order:\n%s\norder %q:\n%s",
 				order, strings.Join(forwardOut, "\n"), order, strings.Join(got, "\n"))

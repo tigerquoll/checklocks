@@ -168,6 +168,48 @@ type witnessPath struct {
 
 func (*summaryFact) AFact() {}
 
+// hierFact lists the acquisitions of a hierarchical class a function makes on an instance
+// reached from one of its parameters, for the direction check at a call site. It is
+// exported only when non-empty.
+type hierFact struct {
+	// Acquires is sorted and unique.
+	Acquires []hierAcquire
+}
+
+// hierAcquire is one such acquisition.
+type hierAcquire struct {
+	Class string
+
+	// Param is the position of the parameter, the receiver counting as 0 when there is one.
+	Param int
+
+	// Above says the instance locked is reached from the parameter through the parent
+	// edge, rather than being the parameter itself.
+	Above bool
+}
+
+// AFact implements analysis.Fact.AFact.
+func (*hierFact) AFact() {}
+
+// canonHierAcquires returns the acquisitions sorted and without duplicates, in a slice of
+// its own.
+func canonHierAcquires(in []hierAcquire) []hierAcquire {
+	out := slices.Clone(in)
+	slices.SortFunc(out, func(a, b hierAcquire) int {
+		if c := cmp.Or(cmp.Compare(a.Class, b.Class), cmp.Compare(a.Param, b.Param)); c != 0 {
+			return c
+		}
+		switch {
+		case a.Above == b.Above:
+			return 0
+		case b.Above:
+			return -1
+		}
+		return 1
+	})
+	return slices.Compact(out)
+}
+
 func (f *summaryFact) String() string {
 	acquires := make([]string, 0, len(f.Acquires))
 	for _, a := range f.Acquires {

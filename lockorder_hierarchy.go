@@ -23,11 +23,11 @@
 // a field, so an acquisition whose receiver was reached through that field of an instance
 // whose lock is already held is a child-then-parent nesting, and that is the violation.
 //
-// The check is INTRAPROCEDURAL ONLY, and deliberately so. It rests on value identity, which
-// does not survive a summary: a summary records the classes a function may acquire, not which
-// instance they were reached from, so a parent acquired one call deeper cannot be tied back
-// to the child held here. The cross-function case stays with the runtime checker, which sees
-// instances. It is also off by default, since the approximation accepts escapes.
+// The check follows a call through a fact per function: the acquisitions of a hierarchical
+// class the function makes on an instance tied to one of its parameters, itself or reached
+// from it up the parent edge. A call site matches those against the instances it holds. What
+// cannot be tied to a parameter or an argument is not reported. It is off by default, since
+// the approximation accepts escapes.
 
 package checklocks
 
@@ -35,6 +35,7 @@ import (
 	"go/ast"
 	"go/token"
 	"go/types"
+	"slices"
 
 	"golang.org/x/tools/go/analysis"
 	"golang.org/x/tools/go/ssa"
@@ -197,14 +198,6 @@ func (is *instanceSet) acquire(v ssa.Value, class string) {
 	is.held[v] = class
 }
 
-// release records that an instance's lock has been dropped.
-func (is *instanceSet) release(v ssa.Value) {
-	if v == nil {
-		return
-	}
-	delete(is.held, v)
-}
-
 // merge folds another set into this one.
 //
 // A value held on either path into a block is treated as held afterwards, which matches how
@@ -231,7 +224,7 @@ func (pc *lockOrderContext) checkHierarchy(pos token.Pos, acquired ssa.Value, cl
 	}
 	// Normalise both sides to the instance that owns the lock, since the hierarchy is
 	// defined over instances rather than over the lock fields inside them.
-	acquiredOwner := lockOwner(pc.pass, acquired)
+	acquiredOwner, _ := lockOwner(pc.pass, acquired)
 	index, fieldName, ok := pc.edgeFieldIndex(acquiredOwner.Type())
 	if !ok {
 		return
@@ -240,15 +233,100 @@ func (pc *lockOrderContext) checkHierarchy(pos token.Pos, acquired ssa.Value, cl
 		if heldClass != class {
 			continue
 		}
-		heldOwner := lockOwner(pc.pass, held)
+		heldOwner, _ := lockOwner(pc.pass, held)
 		if heldOwner == acquiredOwner {
 			continue
 		}
-		if !derivesFromParent(acquiredOwner, heldOwner, index) {
+		if derivesFromParent(acquiredOwner, heldOwner, index) == 0 {
 			continue
 		}
 		pc.maybeFail(pos, "acquiring %s through the %s field of an instance whose lock is held (via %s): a hierarchical class must be locked parent first", class, fieldName, via)
 		return
+	}
+}
+
+// hierParamTie ties an instance to a parameter of fn: the parameter itself with no hops, or
+// the parameter reached from through the parent edge, with the hops taken.
+func hierParamTie(fn *ssa.Function, v ssa.Value, field int) (param, hops int, ok bool) {
+	v = unwrapConversions(v)
+	for i, p := range fn.Params {
+		if v == p {
+			return i, 0, true
+		}
+	}
+	for i, p := range fn.Params {
+		if n := derivesFromParent(v, p, field); n > 0 {
+			return i, n, true
+		}
+	}
+	return 0, 0, false
+}
+
+// checkCalleeHierarchy runs the direction check against the hierarchical acquisitions of a
+// statically called function, and carries those tied to this function's parameters into
+// this function's own set.
+func (pc *lockOrderContext) checkCalleeHierarchy(fn *ssa.Function, call ssa.CallInstruction, callee *ssa.Function, cur *recordLocks, curInst *instanceSet, report bool) {
+	if !enableHierarchy || pc.check != checkOrder {
+		return
+	}
+	switch callee.Synthetic {
+	case "", "from type information", "from type information (on demand)":
+	default:
+		return
+	}
+	obj := funcObject(callee)
+	if obj == nil {
+		return
+	}
+	var hf hierFact
+	if !pc.pass.ImportObjectFact(obj, &hf) {
+		return
+	}
+	var ff funcFact
+	if pc.pass.ImportObjectFact(obj, &ff) && ff.Ignore {
+		return
+	}
+	want := callee.Signature.Params().Len()
+	if callee.Signature.Recv() != nil {
+		want++
+	}
+	args := call.Common().Args
+	if len(args) != want {
+		return
+	}
+	var reported []string
+	for _, h := range hf.Acquires {
+		if !pc.order.hierarchical[h.Class] || h.Param >= len(args) {
+			continue
+		}
+		arg := unwrapConversions(args[h.Param])
+		field, fieldName, hasEdge := pc.edgeFieldIndex(arg.Type())
+		if !hasEdge {
+			field = -1
+		}
+		if pc.hierAcc != nil && !slices.Contains(cur.releasedClasses(), h.Class) {
+			if j, m, ok := hierParamTie(fn, arg, field); ok {
+				*pc.hierAcc = append(*pc.hierAcc, hierAcquire{Class: h.Class, Param: j, Above: h.Above || m >= 1})
+			}
+		}
+		if !report || !hasEdge || slices.Contains(reported, h.Class) {
+			continue
+		}
+		// A class the engine no longer sees held was released by an annotated function.
+		if _, ok := cur.record(); ok && !slices.Contains(cur.held(), h.Class) {
+			continue
+		}
+		for held, heldClass := range curInst.held {
+			if heldClass != h.Class {
+				continue
+			}
+			owner, _ := lockOwner(pc.pass, held)
+			if (arg == owner && h.Above) || (arg != owner && derivesFromParent(arg, owner, field) > 0) {
+				pc.maybeFail(call.Pos(), "acquiring %s through the %s field of an instance whose lock is held (via %s): a hierarchical class must be locked parent first", h.Class, fieldName, displayName(callee))
+				reported = append(reported, h.Class)
+				break
+			}
+		}
 	}
 }
 
@@ -259,50 +337,80 @@ func (pc *lockOrderContext) checkHierarchy(pos token.Pos, acquired ssa.Value, cl
 // field is stripped: any other field on the way is part of how the instance was reached, and
 // removing it would erase the very step this analysis looks for.
 //
-// A type that wraps its own lock and forwards to it is already the owner.
-func lockOwner(pass *analysis.Pass, v ssa.Value) ssa.Value {
+// A type that wraps its own lock and forwards to it is already the owner. The second result
+// is the index of the lock field stripped, or -1 when none was.
+func lockOwner(pass *analysis.Pass, v ssa.Value) (ssa.Value, int) {
 	fa, ok := underlyingFieldAddr(v)
 	if !ok {
-		return unwrapConversions(v)
+		return unwrapConversions(v), -1
 	}
 	named, _, ok := ownerOf(fa)
 	if !ok {
-		return unwrapConversions(v)
+		return unwrapConversions(v), -1
 	}
 	st, ok := named.Underlying().(*types.Struct)
 	if !ok || fa.Field >= st.NumFields() {
-		return unwrapConversions(v)
+		return unwrapConversions(v), -1
 	}
 	if !isLockTypeIn(pass, st.Field(fa.Field).Type()) {
-		return unwrapConversions(v)
+		return unwrapConversions(v), -1
 	}
-	return unwrapConversions(fa.X)
+	return unwrapConversions(fa.X), fa.Field
 }
 
 // maxParentHops bounds the walk up a parent chain. A chain longer than this in one function
 // is not a shape worth chasing, and the bound keeps a malformed graph from spinning.
 const maxParentHops = 16
 
-// derivesFromParent reports whether acquired was reached from base by following the parent
-// field one or more times.
+// derivesFromParent returns how many parent hops lead from acquired to base, or 0 when
+// acquired was not reached from base by following the parent field one or more times.
 //
 // Only the shapes a field read produces are followed: the load of a pointer field, a field of
 // a struct value, and the conversions that do not change a value. A parent that arrived by
 // any other route, notably as a function result or through a variable this walk cannot tie
 // back, is not recognised, and the acquisition is not reported. That is the main escape.
-func derivesFromParent(acquired, base ssa.Value, field int) bool {
-	cur := unwrapConversions(acquired)
-	for i := 0; i < maxParentHops; i++ {
-		next, ok := stripParentField(cur, field)
-		if !ok {
-			return false
-		}
-		if next == unwrapConversions(base) {
-			return true
-		}
-		cur = next
+//
+// A Phi derives when any of its non-nil incoming values does, which is how a loop up the
+// chain is followed. A Phi already on the walk is not a witness by itself.
+func derivesFromParent(acquired, base ssa.Value, field int) int {
+	base = unwrapConversions(base)
+	type visit struct {
+		phi *ssa.Phi
+		up  bool
 	}
-	return false
+	seen := make(map[visit]bool)
+	var walk func(v ssa.Value, hops, depth int) int
+	walk = func(v ssa.Value, hops, depth int) int {
+		if depth > maxParentHops {
+			return 0
+		}
+		v = unwrapConversions(v)
+		if hops > 0 && v == base {
+			return hops
+		}
+		if phi, ok := v.(*ssa.Phi); ok {
+			key := visit{phi, hops > 0}
+			if seen[key] {
+				return 0
+			}
+			seen[key] = true
+			for _, e := range phi.Edges {
+				if c, ok := e.(*ssa.Const); ok && c.IsNil() {
+					continue
+				}
+				if n := walk(e, hops, depth+1); n > 0 {
+					return n
+				}
+			}
+			return 0
+		}
+		next, ok := stripParentField(v, field)
+		if !ok {
+			return 0
+		}
+		return walk(next, hops+1, depth+1)
+	}
+	return walk(acquired, 0, 0)
 }
 
 // stripParentField peels one read of the parent field off a value.

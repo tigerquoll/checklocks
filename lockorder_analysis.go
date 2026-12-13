@@ -330,6 +330,16 @@ func (pc *lockOrderContext) visitCall(fn *ssa.Function, call ssa.CallInstruction
 					if class != "" {
 						pc.checkAcquire(call.Pos(), class, displayName(callee), cur.held(), summary, report)
 						pc.checkHierarchy(call.Pos(), recv, class, displayName(callee), curInst, report)
+						if pc.hierAcc != nil && pc.order.hierarchical[class] && !slices.Contains(cur.releasedClasses(), class) {
+							owner, _ := lockOwner(pc.pass, recv)
+							field := -1
+							if i, _, ok := pc.edgeFieldIndex(owner.Type()); ok {
+								field = i
+							}
+							if j, m, ok := hierParamTie(fn, owner, field); ok {
+								*pc.hierAcc = append(*pc.hierAcc, hierAcquire{Class: class, Param: j, Above: m >= 1})
+							}
+						}
 						// What has been released is recorded as it stands BEFORE the
 						// acquisition: taking the lock back closes the gap.
 						summary.addAcquire(class, cur.releasedClasses())
@@ -338,7 +348,13 @@ func (pc *lockOrderContext) visitCall(fn *ssa.Function, call ssa.CallInstruction
 					}
 				case opRelease:
 					cur.release(class, isReceiver(fn, recv))
-					curInst.release(recv)
+					owner, field := lockOwner(pc.pass, recv)
+					for held := range curInst.held {
+						if o, f := lockOwner(pc.pass, held); o == owner && f == field {
+							delete(curInst.held, held)
+							break
+						}
+					}
 				}
 				return
 			}
@@ -370,6 +386,7 @@ func (pc *lockOrderContext) visitCall(fn *ssa.Function, call ssa.CallInstruction
 		}
 		return
 	}
+	pc.checkCalleeHierarchy(fn, call, callee, cur, curInst, report)
 	if isSelfRecursive(fn, callee) {
 		// The fixpoint already accounts for the function's own effects.
 		return
@@ -610,12 +627,26 @@ func (pc *lockOrderContext) analyzePackage(fns []*ssa.Function) {
 			before := *summaries[fn]
 			next := &summaryFact{}
 			next.merge(&before)
+			var acc []hierAcquire
+			record := enableHierarchy && pc.check == checkOrder
+			if record {
+				pc.hierAcc = &acc
+			}
 			pc.analyzeFunction(fn, next, false)
+			pc.hierAcc = nil
 			if !next.equal(&before) {
 				changed = true
 			}
 			summaries[fn] = next
 			pc.exportSummary(fn, next)
+			if obj := funcObject(fn); record && obj != nil {
+				var prev hierFact
+				pc.pass.ImportObjectFact(obj, &prev)
+				if now := canonHierAcquires(acc); len(now) > 0 && !slices.Equal(prev.Acquires, now) {
+					pc.pass.ExportObjectFact(obj, &hierFact{Acquires: now})
+					changed = true
+				}
+			}
 		}
 		if !changed {
 			break
