@@ -164,6 +164,10 @@ parent edge field (`Queue is declared +lockhierarchical but type Queue has no
 single parent edge field: -lockorder.hierarchy cannot check the direction of its
 nesting; mark its parent field +lockhierarchyedge`), because the direction of
 its nesting cannot be checked.
+The warning looks only at struct-literal type declarations in the package, so a
+derived type or an alias is never warned, and it judges a class within one
+package: a type without an edge is not warned when another type of its class in
+the package has one.
 
 ## Annotations
 

@@ -19,6 +19,8 @@
 // +lockhierarchical:R
 // +lockhierarchical:D
 // +lockhierarchical:AL
+// +lockhierarchical:DO
+// +lockhierarchical:AS
 package lockhiernoedge
 
 import (
@@ -30,7 +32,7 @@ import (
 // Bare is hierarchical and has no field the direction check can follow.
 //
 // +lockclass:Bare
-type Bare struct { // +lockorderfail=cannot check the direction
+type Bare struct { // +lockorderfail=mark its parent field
 	mu sync.Mutex
 }
 
@@ -83,3 +85,19 @@ type Real struct {
 //
 // +lockclass:AL
 type Al = Real
+
+// OnlyBase has no class and no edge field.
+type OnlyBase struct {
+	mu sync.Mutex
+}
+
+// OnlyDerived is the only type of its class and is not a struct type spec.
+// Limit: the warning is silent for a class made only of derived types or aliases.
+//
+// +lockclass:DO
+type OnlyDerived OnlyBase
+
+// AlLit is an alias of a struct literal, so it is not a candidate.
+//
+// +lockclass:AS
+type AlLit = struct{ mu sync.Mutex }

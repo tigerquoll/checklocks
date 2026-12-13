@@ -17,6 +17,8 @@
 //
 // +lockhierarchical:Node
 // +lockhierarchical:G
+// +lockhierarchical:GU
+// +lockhierarchical:GT
 package lockhierinfer
 
 import "sync"
@@ -32,4 +34,21 @@ type Gen[T any] struct {
 	mu     sync.Mutex
 	parent *Gen[T]
 	v      T
+}
+
+// GenUp's only self-typed field is another instance, so no edge is inferred.
+//
+// +lockclass:GU
+type GenUp[T any] struct { // +lockorderfail=mark its parent field
+	mu sync.Mutex
+	up *GenUp[int]
+}
+
+// GenTwo's parent field is the only one typed by its own parameters.
+//
+// +lockclass:GT
+type GenTwo[T any] struct {
+	mu     sync.Mutex
+	parent *GenTwo[T]
+	cache  *GenTwo[string]
 }

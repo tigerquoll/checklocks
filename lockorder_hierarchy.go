@@ -108,7 +108,7 @@ func edgeFieldName(st *ast.StructType, obj *types.TypeName) string {
 	for i := 0; i < st2.NumFields(); i++ {
 		field := st2.Field(i)
 		fieldNamed, ok := namedOf(field.Type())
-		if !ok || fieldNamed.Origin() != named.Origin() {
+		if !ok || !isSelfType(fieldNamed, named) {
 			continue
 		}
 		if found != "" {
@@ -118,6 +118,20 @@ func edgeFieldName(st *ast.StructType, obj *types.TypeName) string {
 		found = field.Name()
 	}
 	return found
+}
+
+// isSelfType reports whether t is the type named itself, with a generic type's own type
+// parameters as its arguments in order.
+func isSelfType(t, named *types.Named) bool {
+	if t.Origin() != named.Origin() || t.TypeArgs().Len() != named.TypeParams().Len() {
+		return false
+	}
+	for i := 0; i < t.TypeArgs().Len(); i++ {
+		if !types.Identical(t.TypeArgs().At(i), named.TypeParams().At(i)) {
+			return false
+		}
+	}
+	return true
 }
 
 // hasAnnotation reports whether a comment carries the given annotation.

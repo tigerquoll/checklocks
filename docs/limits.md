@@ -349,7 +349,10 @@ function clears it.
     while its parent is locked inside a called function, and a parent reached by a loop up the
     parent edge. A class declared `+lockhierarchical` keeps its plain same-class rule unless
     `-lockorder.hierarchy` is on, and a type of such a class with no parent edge is reported when
-    it is.
+    it is. The warning about a missing edge is silent for a class made only of derived types or
+    aliases, and for a type without an edge when another type of its class in the package has
+    one; it is given for a tree root whose child type with the edge lives in an importing
+    package.
 *   `lockblocking` through an interface or a function-valued field:
     [lockblocking Scope](lockblocking.md#scope).
 *   Range-over-func bodies: the known false negative in
