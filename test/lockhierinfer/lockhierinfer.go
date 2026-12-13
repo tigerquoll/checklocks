@@ -36,7 +36,7 @@ type Gen[T any] struct {
 	v      T
 }
 
-// GenUp's only self-typed field is another instance, so no edge is inferred.
+// GenUp's only field of its own generic type is another instance, so no edge is inferred.
 //
 // +lockclass:GU
 type GenUp[T any] struct { // +lockorderfail=mark its parent field
