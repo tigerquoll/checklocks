@@ -464,7 +464,7 @@ func r2(c *Q, x bool) {
 	c.maybeDrop(x) // +lockorderfail=parent first
 } // +checklocksfail
 
-// G1: the callee releases one instance's parent, then locks another's.
+// G1b: the callee releases one instance's parent, then locks another's.
 func two(a, b *Q) {
 	a.parent.mu.Lock()
 	a.parent.mu.Unlock()

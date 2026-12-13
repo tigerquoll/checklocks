@@ -346,18 +346,19 @@ function clears it.
 
 *   Objects under construction: [Limits](construction.md#limits).
 *   The hierarchy check: [Scope](lockorder.md#scope). Shapes not reported: a loop that climbs and
-    holds each ancestor, which is one value; a call to a generic instance, a promoted method, a bound
-    method value, a method expression, an interface method or a closure; and a lock taken through a
+    holds each ancestor, which is one value; a call to a generic instance, a bound method value, a
+    method expression, an interface method or a closure; a lock a promoted method takes through its
+    receiver, which is the embedded field read again at the call; and a lock taken through a
     reloaded field, which stays held after the same lock is released through a different load. A
     release made through another function (annotated, unannotated, ignored or a closure) is not seen
-    by the cross-function check, so a later call that locks the parent can be reported; two read locks
-    of one instance released once count as released by the guard against annotated releases. A Phi
-    counts as derived when any incoming value derives, and the parent edge is matched by field index
-    only. A class declared `+lockhierarchical` keeps its plain same-class rule unless
+    by the cross-function check, so a later call that locks the parent can be reported; two read
+    locks of one instance released once count as released by the guard against annotated releases. A
+    Phi counts as derived when any incoming value derives, and the parent edge is matched by field
+    index only. A class declared `+lockhierarchical` keeps its plain same-class rule unless
     `-lockorder.hierarchy` is on, and a type of such a class with no parent edge is reported when it
-    is. The warning about a missing edge is silent for a class made only of derived types or aliases,
-    and for a type without an edge when another type of its class in the package has one; it is given
-    for a tree root whose child type with the edge lives in an importing package.
+    is. The warning about a missing edge is silent for a class made only of derived types or
+    aliases, and for a type without an edge when another type of its class in the package has one;
+    it is given for a tree root whose child type with the edge lives in an importing package.
 *   `lockblocking` through an interface or a function-valued field:
     [lockblocking Scope](lockblocking.md#scope).
 *   Range-over-func bodies: the known false negative in

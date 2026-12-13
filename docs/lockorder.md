@@ -148,8 +148,9 @@ site holding an instance whose parent the callee locks is reported.
 *   A call is followed only when its callee is a declared function or method.
     Generic instances, bound method values, method expressions, interface calls
     and closures are silent. A promoted method is followed as the declared
-    method, but its receiver is the embedded field read again at the call, which
-    does not match a held instance, so it is silent in practice.
+    method; its receiver is the embedded field read again at the call, so a lock
+    it takes through its receiver does not match a held instance, while one it
+    takes through another argument is checked as for any call.
 *   A release made through another function, whether annotated, unannotated,
     ignored or a closure, is not seen by the check across calls, so a later call
     that locks the parent can be reported.
