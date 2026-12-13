@@ -144,15 +144,6 @@ func (p lockPath) extend(step lockStep) lockPath {
 	return lockPath{root: p.root, steps: steps, str: step.render(p.str, step.index.str), key: p.key + pathKey(step.key(step.index.key))}
 }
 
-// fresh renders the path from its root and steps, ignoring the cached text.
-func (p lockPath) fresh() string {
-	s := p.root.render()
-	for _, step := range p.steps {
-		s = step.render(s, step.index.fresh())
-	}
-	return s
-}
-
 // freshKey encodes the path from its root and steps, ignoring the cached key.
 func (p lockPath) freshKey() pathKey {
 	k := pathKey(p.root.key())

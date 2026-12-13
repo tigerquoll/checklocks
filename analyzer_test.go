@@ -330,7 +330,10 @@ func TestHierarchyRepeatable(t *testing.T) {
 	for i := range 8 {
 		cmd := exec.Command("go", "vet", "-vettool="+bin, "-checklocks=false", "-lockstringer=false", "-lockblocking=false", "-lockorder.hierarchy=true", "./test/lockhiercall")
 		cmd.Env = append(os.Environ(), "GOCACHE="+t.TempDir())
-		out, _ := cmd.CombinedOutput()
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("run %d: go vet failed: %v\n%s", i, err, out)
+		}
 		if i == 0 {
 			first = string(out)
 		} else if string(out) != first {

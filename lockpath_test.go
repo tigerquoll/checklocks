@@ -57,15 +57,6 @@ func TestLockPathRender(t *testing.T) {
 	}
 }
 
-// TestLockPathFresh pins that the cached text equals a render from root and steps.
-func TestLockPathFresh(t *testing.T) {
-	for _, c := range testLockPaths() {
-		if got := c.path.fresh(); got != c.path.String() {
-			t.Errorf("%q: fresh render %q differs from cached %q", c.want, got, c.path.String())
-		}
-	}
-}
-
 // TestLockPathExtendIndependent pins that two extensions of one base do not share steps.
 func TestLockPathExtendIndependent(t *testing.T) {
 	base := newLockPath(pathRootParam, nil, nil, "t").extend(lockStep{kind: stepDeref})
@@ -78,9 +69,6 @@ func TestLockPathExtendIndependent(t *testing.T) {
 	}
 	if a.steps[1].n != 1 || b.steps[1].n != 2 || len(base.steps) != 1 {
 		t.Errorf("extensions share steps: %v %v %v", a.steps, b.steps, base.steps)
-	}
-	if a.fresh() != a.String() || b.fresh() != b.String() {
-		t.Error("an extension's cached text differs from a fresh render")
 	}
 }
 

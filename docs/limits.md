@@ -352,13 +352,17 @@ function clears it.
     reloaded field, which stays held after the same lock is released through a different load. A
     release made through another function (annotated, unannotated, ignored or a closure) is not seen
     by the cross-function check, so a later call that locks the parent can be reported; two read
-    locks of one instance released once count as released by the guard against annotated releases. A
-    Phi counts as derived when any incoming value derives, and the parent edge is matched by field
-    index only. A class declared `+lockhierarchical` keeps its plain same-class rule unless
-    `-lockorder.hierarchy` is on, and a type of such a class with no parent edge is reported when it
-    is. The warning about a missing edge is silent for a class made only of derived types or
-    aliases, and for a type without an edge when another type of its class in the package has one;
-    it is given for a tree root whose child type with the edge lives in an importing package.
+    locks of one instance released once count as released by the guard against annotated releases.
+    The cross-function check is also silent for a callee that releases one parameter's lock and then
+    locks another parameter's parent, for one that releases a lock through its field and takes it
+    back through a lock wrapper before locking the parent, and for one that releases a different
+    lock field of the instance the caller holds. A Phi counts as derived when any incoming value
+    derives, and the parent edge is matched by field index only. A class declared
+    `+lockhierarchical` keeps its plain same-class rule unless `-lockorder.hierarchy` is on, and a
+    type of such a class with no parent edge is reported when it is. The warning about a missing
+    edge is silent for a class made only of derived types or aliases, and for a type without an edge
+    when another type of its class in the package has one; it is given for a tree root whose child
+    type with the edge lives in an importing package.
 *   `lockblocking` through an interface or a function-valued field:
     [lockblocking Scope](lockblocking.md#scope).
 *   Range-over-func bodies: the known false negative in
