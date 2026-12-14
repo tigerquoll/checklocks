@@ -1455,8 +1455,9 @@ func (pc *passContext) checkInstruction(inst ssa.Instruction, wc *walkContext, l
 			for _, ref := range *refs {
 				switch ref.(type) {
 				case *ssa.Call, *ssa.Defer:
-					// A call or defer of the literal itself is analyzed
-					// at the call with the lock state there.
+					// A call or defer of the literal is analyzed at the
+					// call with the lock state there; a call that passes
+					// it as an argument leaves it to the entry loop.
 					calls++
 					if ref.(ssa.CallInstruction).Common().Value == x {
 						inPlace = true

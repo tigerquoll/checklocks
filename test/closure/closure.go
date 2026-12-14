@@ -329,8 +329,7 @@ func storedAndCalledHeld(t *target, o *other, m map[string]func(t *target)) {
 	t.mu.Unlock()
 }
 
-// The capture-free twin is silent: pre-existing gap, limits.md, "A capture-free
-// annotated literal that is also called or deferred in place".
+// Silent (limits.md, a capture-free annotated literal also called in place).
 func storedAndCalledHeldTwin(t *target, m map[string]func(t *target)) {
 	// +checklocks:t.mu
 	f := func(t *target) {
@@ -362,6 +361,7 @@ func storedAndDeferredHeld(t *target, o *other, m map[string]func(t *target)) {
 	m["capturing"] = f
 }
 
+// Silent (limits.md, a capture-free annotated literal also called in place).
 func storedAndDeferredHeldTwin(t *target, m map[string]func(t *target)) {
 	// +checklocks:t.mu
 	f := func(t *target) {

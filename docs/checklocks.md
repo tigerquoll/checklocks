@@ -407,13 +407,15 @@ by a type assertion is named by writing the assertion; see
 captures from the enclosing function cannot be named either (`annotation ts.mu
 does not have a match any parameter, return value or global`).
 
-Note that a literal invoked in a scope this analysis can follow is unaffected:
+Note that a literal only called or deferred in a scope this analysis can follow is unaffected:
 its caller's real lock state is known, and is more precise than an annotation.
 An ignore on a literal applies in both cases. An annotated literal reached only
 through a function value the analysis cannot follow, or started by `go` through
-one, is taken at its annotation and its caller is not checked. A capture-free
-annotated literal that is also called or deferred in place is checked only at
-that call (see [limits.md](limits.md)).
+one, is taken at its annotation and its caller is not checked. A literal that
+captures a variable, is called or deferred in place, and is also used other
+than by a call or defer is walked twice: with its annotation where it is built,
+and with the caller's state at the call. A capture-free one is checked only at
+the call (see [limits.md](limits.md)).
 
 If anonymous functions and closures are bound and invoked within a single scope,
 the analysis will happen with the available lock state. For example, the
