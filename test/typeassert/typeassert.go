@@ -123,6 +123,29 @@ func table() {
 	})
 }
 
+// A literal that captures a variable is analyzed as its capture-free twin is:
+// the annotation says the lock is held, and a second object is not covered.
+func capturing(other *Other) {
+	n := 0
+	register(Callbacks{
+		// +checklocks:event.Args[0].(*Application).mu
+		"enter-capturing": func(event *Event) {
+			app := event.Args[0].(*Application)
+			app.state = "entered"
+			app.onStateChangeLocked()
+			n++
+			other.value = n // +checklocksfail=accessing value (locks: &({*ssa.TypeAssert:
+		},
+		// +checklocks:event.Args[0].(*Application).mu
+		"enter-twin": func(event *Event) {
+			app := event.Args[0].(*Application)
+			app.state = "entered"
+			app.onStateChangeLocked()
+			event.Args[1].(*Other).value = 1 // +checklocksfail=accessing value (locks: &({*ssa.TypeAssert:
+		},
+	})
+}
+
 // The assertion may be reached through more than one block.
 func multiBlock() {
 	register(Callbacks{

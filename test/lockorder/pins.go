@@ -350,3 +350,21 @@ func zzUnlockFuncEdge(src *App, p *Partition) {
 	p.Lock()
 	p.Unlock()
 }
+
+// Pins an annotated literal that captures a variable: it holds its annotated class as its
+// capture-free twin does, so acquiring a class above it is reported in both.
+func zzCapturingLitTable(m map[string]func(a *App, p *Partition), n int) {
+	// +checklocks:a.mu
+	// +checklocksignore
+	m["capturing"] = func(a *App, p *Partition) {
+		p.Lock() // +lockorderfail=acquiring Partition
+		_ = n
+		p.Unlock()
+	}
+	// +checklocks:a.mu
+	// +checklocksignore
+	m["twin"] = func(a *App, p *Partition) {
+		p.Lock() // +lockorderfail=acquiring Partition
+		p.Unlock()
+	}
+}

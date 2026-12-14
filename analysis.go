@@ -633,6 +633,9 @@ func (pc *passContext) checkGoCall(site callSite, wc *walkContext, ls *lockState
 		}
 	}
 	fn, ok := common.Value.(*ssa.Function)
+	if mc, isMC := common.Value.(*ssa.MakeClosure); isMC && !isBoundMethod(mc.Fn.(*ssa.Function)) {
+		fn, ok = mc.Fn.(*ssa.Function), true
+	}
 	if !ok {
 		return
 	}
@@ -1452,11 +1455,7 @@ func (pc *passContext) checkInstruction(inst ssa.Instruction, wc *walkContext, l
 					// lock state at the time of the call.
 					calls++
 				default:
-					// We need to analyze separately. Per
-					// below, this means that we'll analyze
-					// at closure construction time no zero
-					// assumptions about when it will be
-					// called.
+					// Analyzed separately, below.
 					nonCalls++
 				}
 			}
@@ -1464,11 +1463,14 @@ func (pc *passContext) checkInstruction(inst ssa.Instruction, wc *walkContext, l
 				return nil, nil
 			}
 		}
-		// Analyze the closure without bindings. This means that we
-		// assume no lock facts or have any existing lock state. Only
-		// trivial closures are acceptable in this case.
+		// An annotated literal is analyzed once by the entry loop with the
+		// state its annotation describes. An unannotated one is walked
+		// here, holding nothing.
 		clfn := x.Fn.(*ssa.Function)
 		if pc.isBareLockWrapper(clfn) && onlyReturned(x) {
+			return nil, nil
+		}
+		if _, ok := pc.closureFactsFor(clfn.Syntax()); ok {
 			return nil, nil
 		}
 		nlff := lockFunctionFacts{

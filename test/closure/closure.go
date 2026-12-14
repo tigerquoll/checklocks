@@ -26,6 +26,7 @@ type target struct {
 	mu sync.Mutex
 	// +checklocks:mu
 	value int
+	peer  *other
 }
 
 // callbacks is the shape a state machine library takes: a table of literals,
@@ -152,4 +153,161 @@ func ambiguous() {
 	a, b := func(t *target) { t.value = 1 }, func(t *target) { t.value = 2 } // +checklocksfail=must be locked|must be locked
 	run(a)
 	run(b)
+}
+
+// A literal that captures a variable keeps its annotation, as its capture-free
+// twin does, however it is used. Each body writes the guarded value silently
+// and reads a second object that is not held, which is reported.
+type other struct {
+	mu sync.Mutex
+	// +checklocks:mu
+	value int
+}
+
+func peerOf(t *target) *other { return t.peer }
+
+type holder struct {
+	f func(t *target)
+}
+
+type named func(t *target)
+
+func storedInMap(o *other, m map[string]func(t *target)) {
+	n := 0
+	// +checklocks:t.mu
+	m["capturing"] = func(t *target) {
+		n++
+		t.value = n
+		o.value = 1 // +checklocksfail=accessing value (locks: &({param:t}.mu) exclusively)
+	}
+	// +checklocks:t.mu
+	m["twin"] = func(t *target) {
+		t.value = 1
+		t.peer.value = 1 // +checklocksfail=accessing value (locks: &({param:t}.mu) exclusively)
+	}
+}
+
+func storedInField(o *other, h *holder) {
+	n := 0
+	// +checklocks:t.mu
+	h.f = func(t *target) {
+		n++
+		t.value = n
+		o.value = 1 // +checklocksfail=accessing value (locks: &({param:t}.mu) exclusively)
+	}
+	// +checklocks:t.mu
+	h.f = func(t *target) {
+		t.value = 1
+		t.peer.value = 1 // +checklocksfail=accessing value (locks: &({param:t}.mu) exclusively)
+	}
+}
+
+func returned(o *other) func(t *target) {
+	n := 0
+	// +checklocks:t.mu
+	return func(t *target) {
+		n++
+		t.value = n
+		o.value = 1 // +checklocksfail=accessing value (locks: &({param:t}.mu) exclusively)
+	}
+}
+
+func returnedTwin() func(t *target) {
+	// +checklocks:t.mu
+	return func(t *target) {
+		t.value = 1
+		t.peer.value = 1 // +checklocksfail=accessing value (locks: &({param:t}.mu) exclusively)
+	}
+}
+
+func converted(o *other) named {
+	n := 0
+	// +checklocks:t.mu
+	return named(func(t *target) {
+		n++
+		t.value = n
+		o.value = 1 // +checklocksfail=accessing value (locks: &({param:t}.mu) exclusively)
+	})
+}
+
+func convertedTwin() named {
+	// +checklocks:t.mu
+	return named(func(t *target) {
+		t.value = 1
+		t.peer.value = 1 // +checklocksfail=accessing value (locks: &({param:t}.mu) exclusively)
+	})
+}
+
+func nested(o *other, m map[string]func(t *target)) {
+	register(callbacks{
+		"outer": func(t *target) {
+			n := 0
+			// +checklocks:t.mu
+			m["capturing"] = func(t *target) {
+				n++
+				t.value = n
+				o.value = 1 // +checklocksfail=accessing value (locks: &({param:t}.mu) exclusively)
+			}
+			// +checklocks:t.mu
+			m["twin"] = func(t *target) {
+				t.value = 1
+				t.peer.value = 1 // +checklocksfail=accessing value (locks: &({param:t}.mu) exclusively)
+			}
+		},
+	})
+}
+
+// The annotation is a claim about the caller, so taking the lock again is a
+// double acquisition.
+func storedRelocks(m map[string]func(t *target)) {
+	n := 0
+	// +checklocks:t.mu
+	m["capturing"] = func(t *target) {
+		n++
+		t.mu.Lock() // +checklocksfail=already locked
+		t.value = n
+		t.mu.Unlock()
+	} // +checklocksfail=not held
+	// +checklocks:t.mu
+	m["twin"] = func(t *target) {
+		t.mu.Lock() // +checklocksfail=already locked
+		t.value = 1
+		t.mu.Unlock()
+	} // +checklocksfail=not held
+}
+
+// A literal that is both stored and called in place is walked at the call with
+// the caller's real state, so its body is reported there.
+func storedAndCalled(t *target, m map[string]func(t *target)) {
+	n := 0
+	// +checklocks:t.mu
+	f := func(t *target) {
+		n++
+		t.value = n // +checklocksfail=must be locked
+	}
+	m["capturing"] = f
+	f(t)
+	// +checklocks:t.mu
+	g := func(t *target) {
+		t.value = 1 // +checklocksfail=must be locked
+	}
+	m["twin"] = g
+	g(t)
+}
+
+// Limit: a func variable the analysis cannot resolve to its literal does not
+// check the literal's annotation at the call; see limits.md, "a func variable
+// read by another literal".
+func throughFuncVar(t *target) {
+	n := 0
+	// +checklocks:t.mu
+	f := func(t *target) {
+		n++
+		t.value = n
+	}
+	g := func() {
+		n++
+		f(t)
+	}
+	g()
 }

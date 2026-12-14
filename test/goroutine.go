@@ -232,6 +232,45 @@ func goSpawnLitNeedsInIgnored(t *goT) {
 	}(t)
 }
 
+// Capturing twins of the three above and of goSpawnLitNeeds.
+func goSpawnCapLitNeeds(t *goT) {
+	n := 0
+	// +checklocks:u.mu
+	go func(u *goT) { // +checklocksfail=goroutine started by go func literal does not hold u.mu exclusively (&({param:t}.mu))
+		n++
+		u.x = n
+	}(t)
+}
+
+func goSpawnCapLitNeedsIgnored(t *goT) {
+	n := 0
+	// +checklocks:u.mu
+	// +checklocksignore
+	go func(u *goT) {
+		n++
+		u.x = n
+	}(t)
+}
+
+func goSpawnCapLitNeedsForced(t *goT) {
+	n := 0
+	// +checklocks:u.mu
+	go func(u *goT) { // +checklocksforce
+		n++
+		u.x = n
+	}(t)
+}
+
+// +checklocksignore
+func goSpawnCapLitNeedsInIgnored(t *goT) {
+	n := 0
+	// +checklocks:u.mu
+	go func(u *goT) {
+		n++
+		u.x = n
+	}(t)
+}
+
 // +checklockslocktype
 type goPrim struct {
 	gate sync.Mutex
