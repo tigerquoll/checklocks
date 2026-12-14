@@ -94,6 +94,11 @@ func (pc *passContext) callRoots(call ssa.CallInstruction, visit, load func(ssa.
 			}
 			visitParamArgs(sub(clfn), clfn, args, visit)
 			aliasArgs()
+			if _, isGo := call.(*ssa.Go); isGo {
+				if annotated, ok := pc.closureFactsFor(clfn.Syntax()); ok {
+					visitGuardArgs(annotated, args, visit)
+				}
+			}
 			return
 		case *ssa.Phi:
 			pc.phiRoots(call, fn, args, visit, load, sub, aliasArgs)

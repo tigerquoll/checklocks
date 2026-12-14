@@ -271,6 +271,44 @@ func goSpawnCapLitNeedsInIgnored(t *goT) {
 	}(t)
 }
 
+type goEvent struct {
+	Args []any
+}
+
+// A guard that names a value the go arguments cannot resolve is unmet in the
+// new goroutine, whether or not the literal captures a variable.
+func goSpawnAssertLit(e *goEvent) {
+	n := 0
+	// +checklocks:ev.Args[0].(*goT).mu
+	go func(ev *goEvent) { // +checklocksfail=goroutine started by go func literal does not hold ev.Args[0].(*goT).mu exclusively; the literal requires it on entry
+		n++
+		ev.Args[0].(*goT).x = n
+	}(e)
+}
+
+func goSpawnAssertLitTwin(e *goEvent) {
+	// +checklocks:ev.Args[0].(*goT).mu
+	go func(ev *goEvent) { // +checklocksfail=goroutine started by go func literal does not hold ev.Args[0].(*goT).mu exclusively; the literal requires it on entry
+		ev.Args[0].(*goT).x = 1
+	}(e)
+}
+
+// The go argument is loaded from a variable the function stores to, and the
+// annotated parameter is not used by the body.
+func goSpawnCapLitStoredArg(a, b *goT, c bool) {
+	n := 0
+	p := a
+	func() {
+		if c {
+			p = b
+		}
+	}()
+	// +checklocks:u.mu
+	go func(u *goT) { // +checklocksfail=goroutine started by go func literal does not hold u.mu exclusively
+		n++
+	}(p)
+}
+
 // +checklockslocktype
 type goPrim struct {
 	gate sync.Mutex

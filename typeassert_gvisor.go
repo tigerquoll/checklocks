@@ -87,6 +87,8 @@ func (g *typeAssertGuard) resolveStatic(pc *passContext, ls *lockState, fn *ssa.
 // A guard of this form describes what the body of a literal may assume, not a
 // precondition a caller can be checked against: the caller of a callback is
 // the library that invokes it. There is nothing to resolve at a call site.
+// A go of a literal reports such a guard at the go statement, since the new
+// goroutine holds nothing.
 func (g *typeAssertGuard) resolveCall(_ *passContext, _ *lockState, _ []ssa.Value, _ ssa.Value) resolvedValue {
 	return makeUnavailableValue()
 }

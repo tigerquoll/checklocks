@@ -668,6 +668,10 @@ func (pc *passContext) checkGoCall(site callSite, wc *walkContext, ls *lockState
 	}
 	for _, g := range resolveGuards(ls, lff.HeldOnEntry, nil, resolve) {
 		if g.rv.unavailable || !g.rv.valid() {
+			if subject == "func literal" {
+				pc.decide(at, goHeld, false, g.fieldName, subject)
+				pc.maybeFail(pos, "goroutine started by go func literal does not hold %s %s; the literal requires it on entry", g.fieldName, exclusiveStr(g.fg.Exclusive))
+			}
 			continue
 		}
 		p, _ := g.rv.valueAndObject(ls)
@@ -1442,6 +1446,7 @@ func (pc *passContext) checkInstruction(inst ssa.Instruction, wc *walkContext, l
 		}
 	case *ssa.MakeClosure:
 		pc.checkFreshEscape(wc, x)
+		inPlace := false
 		if refs := x.Referrers(); refs != nil {
 			var (
 				calls    int
@@ -1450,12 +1455,15 @@ func (pc *passContext) checkInstruction(inst ssa.Instruction, wc *walkContext, l
 			for _, ref := range *refs {
 				switch ref.(type) {
 				case *ssa.Call, *ssa.Defer:
-					// Analysis will be done on the call
-					// itself subsequently, including the
-					// lock state at the time of the call.
+					// A call or defer of the literal itself is analyzed
+					// at the call with the lock state there.
 					calls++
+					if ref.(ssa.CallInstruction).Common().Value == x {
+						inPlace = true
+					}
 				default:
-					// Analyzed separately, below.
+					// Analyzed below, or by the entry loop when annotated
+					// and not called or deferred in place.
 					nonCalls++
 				}
 			}
@@ -1463,18 +1471,24 @@ func (pc *passContext) checkInstruction(inst ssa.Instruction, wc *walkContext, l
 				return nil, nil
 			}
 		}
-		// An annotated literal is analyzed once by the entry loop with the
-		// state its annotation describes. An unannotated one is walked
-		// here, holding nothing.
+		// An annotated literal that is not called or deferred in place is
+		// left to the entry loop, which analyzes it with the state its
+		// annotation describes. Any other literal is walked here: with its
+		// annotation's state when annotated, holding nothing otherwise.
 		clfn := x.Fn.(*ssa.Function)
 		if pc.isBareLockWrapper(clfn) && onlyReturned(x) {
 			return nil, nil
 		}
-		if _, ok := pc.closureFactsFor(clfn.Syntax()); ok {
-			return nil, nil
-		}
 		nlff := lockFunctionFacts{
 			Ignore: wc.lff.Ignore || pc.literalIgnored(clfn),
+		}
+		if annotated, ok := pc.closureFactsFor(clfn.Syntax()); ok {
+			if !inPlace {
+				return nil, nil
+			}
+			ign := nlff.Ignore || annotated.Ignore
+			nlff = *annotated
+			nlff.Ignore = ign
 		}
 		legacy := pc.legacyLits
 		pc.legacyLits = false

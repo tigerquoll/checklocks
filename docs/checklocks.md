@@ -411,8 +411,9 @@ Note that a literal invoked in a scope this analysis can follow is unaffected:
 its caller's real lock state is known, and is more precise than an annotation.
 An ignore on a literal applies in both cases. An annotated literal reached only
 through a function value the analysis cannot follow, or started by `go` through
-one, is taken at its annotation and its caller is not checked (see
-[limits.md](limits.md)).
+one, is taken at its annotation and its caller is not checked. A capture-free
+annotated literal that is also called or deferred in place is checked only at
+that call (see [limits.md](limits.md)).
 
 If anonymous functions and closures are bound and invoked within a single scope,
 the analysis will happen with the available lock state. For example, the

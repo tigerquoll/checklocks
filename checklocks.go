@@ -592,8 +592,8 @@ func run(pass *analysis.Pass) (any, error) {
 		})
 	}
 	for _, fn := range pc.withInitLiterals(state) {
-		// Ensure all anonymous functions are hit. An unannotated literal
-		// used other than by a call is also walked where it is built.
+		// Ensure all anonymous functions are hit. One already walked, at a
+		// call or where it is built, is skipped.
 		if obj := fn.Object(); obj != nil {
 			continue
 		}

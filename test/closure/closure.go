@@ -26,7 +26,7 @@ type target struct {
 	mu sync.Mutex
 	// +checklocks:mu
 	value int
-	peer  *other
+	peer  *other // +checklocksfail=may require checklocks annotation for mu, used with lock held 100% of the time
 }
 
 // callbacks is the shape a state machine library takes: a table of literals,
@@ -155,16 +155,14 @@ func ambiguous() {
 	run(b)
 }
 
-// A literal that captures a variable keeps its annotation, as its capture-free
-// twin does, however it is used. Each body writes the guarded value silently
-// and reads a second object that is not held, which is reported.
+// A stored, returned, converted or nested literal that captures a variable keeps its
+// annotation, as its capture-free twin does. Each body writes the guarded value silently
+// and writes a second object's guarded value, which is reported.
 type other struct {
 	mu sync.Mutex
 	// +checklocks:mu
 	value int
 }
-
-func peerOf(t *target) *other { return t.peer }
 
 type holder struct {
 	f func(t *target)
@@ -276,8 +274,8 @@ func storedRelocks(m map[string]func(t *target)) {
 	} // +checklocksfail=not held
 }
 
-// A literal that is both stored and called in place is walked at the call with
-// the caller's real state, so its body is reported there.
+// A literal that is both stored and called in place is walked where it is built
+// with its annotation, and at the call with the caller's state.
 func storedAndCalled(t *target, m map[string]func(t *target)) {
 	n := 0
 	// +checklocks:t.mu
@@ -295,9 +293,7 @@ func storedAndCalled(t *target, m map[string]func(t *target)) {
 	g(t)
 }
 
-// Limit: a func variable the analysis cannot resolve to its literal does not
-// check the literal's annotation at the call; see limits.md, "a func variable
-// read by another literal".
+// Limit (limits.md, a func variable read by another literal): the call is not checked.
 func throughFuncVar(t *target) {
 	n := 0
 	// +checklocks:t.mu
@@ -310,4 +306,88 @@ func throughFuncVar(t *target) {
 		f(t)
 	}
 	g()
+}
+
+var gother other // +checklocksfail=may require checklocks annotation for mu, used with lock held 100% of the time
+
+// A literal that is stored and called in place while the caller holds more than
+// its annotation names is walked at its construction with its annotation, so the
+// captured object's write is reported there.
+func storedAndCalledHeld(t *target, o *other, m map[string]func(t *target)) {
+	n := 0
+	// +checklocks:t.mu
+	f := func(t *target) {
+		n++
+		t.value = n
+		o.value = 1 // +checklocksfail=accessing value (locks: &({param:t}.mu) exclusively)
+	}
+	m["capturing"] = f
+	t.mu.Lock()
+	o.mu.Lock()
+	f(t)
+	o.mu.Unlock()
+	t.mu.Unlock()
+}
+
+// The capture-free twin is silent: pre-existing gap, limits.md, "A capture-free
+// annotated literal that is also called or deferred in place".
+func storedAndCalledHeldTwin(t *target, m map[string]func(t *target)) {
+	// +checklocks:t.mu
+	f := func(t *target) {
+		t.value = 1
+		gother.value = 1
+	}
+	m["twin"] = f
+	t.mu.Lock()
+	gother.mu.Lock()
+	f(t)
+	gother.mu.Unlock()
+	t.mu.Unlock()
+}
+
+// The same with defer, and the store after the defer.
+func storedAndDeferredHeld(t *target, o *other, m map[string]func(t *target)) {
+	n := 0
+	// +checklocks:t.mu
+	f := func(t *target) {
+		n++
+		t.value = n
+		o.value = 1 // +checklocksfail=accessing value (locks: &({param:t}.mu) exclusively)
+	}
+	t.mu.Lock()
+	o.mu.Lock()
+	defer t.mu.Unlock()
+	defer o.mu.Unlock()
+	defer f(t)
+	m["capturing"] = f
+}
+
+func storedAndDeferredHeldTwin(t *target, m map[string]func(t *target)) {
+	// +checklocks:t.mu
+	f := func(t *target) {
+		t.value = 1
+		gother.value = 1
+	}
+	t.mu.Lock()
+	gother.mu.Lock()
+	defer t.mu.Unlock()
+	defer gother.mu.Unlock()
+	defer f(t)
+	m["twin"] = f
+}
+
+func runNamed(f func(t *target)) {}
+
+// A literal passed to a named function is not called in place, so it keeps its
+// annotation.
+func storedAndPassed(o *other, m map[string]func(t *target)) {
+	n := 0
+	// +checklocks:t.mu
+	f := func(t *target) {
+		n++
+		t.value = n
+		o.value = 1 // +checklocksfail=accessing value (locks: &({param:t}.mu) exclusively)
+	}
+	m["capturing"] = f
+	runNamed(f)
 }

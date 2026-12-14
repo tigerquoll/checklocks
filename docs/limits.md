@@ -208,16 +208,18 @@ is also reported as a mismatched unlock.
 *   A func variable stored once with a literal and called through another literal is
     resolved only when the cell has one store, off every loop, that dominates the owner's
     loads, and no literal writes a variable the stored literal captures, and the literal
-    captures no other func variable. A method value in a cell and a literal with a bool
-    flag parameter keep the earlier reports. A literal that calls a cell stored on only
-    some paths can report incompatible return states, and a write through a pointer to a
-    captured variable is not seen.
+    captures no other func variable. A method value in a cell, a literal with a bool flag
+    parameter, and an unannotated literal in a cell that is deferred or started by `go`
+    keep the earlier reports. A literal that calls a cell stored on only some paths can
+    report incompatible return states, and a write through a pointer to a captured
+    variable is not seen.
 *   A `go` or a call through a function value the analysis cannot resolve to its
-    literal (a func variable read by another literal, an address-taken func variable, a
-    phi of literals, a converted literal then called, a deferred call of the cell,
-    `go F(lit)(t)`) does not check the literal's annotation, so a caller or goroutine that
-    does not hold the lock is not reported. The literal itself is analyzed with the state
-    its annotation describes, whether or not it captures a variable.
+    literal (a func variable read by another literal and not resolved as above, or
+    deferred; an address-taken func variable; a phi of literals; a converted literal then
+    called; `go F(lit)(t)`) does not check the literal's annotation, so a caller or
+    goroutine that does not hold the lock is not reported. The literal itself is analyzed
+    with the state its annotation describes. A capture-free annotated literal that is also
+    called or deferred in place is checked only at that call, with the caller's state.
 *   The derived-exclusion scan does not see a lock taken through a method value.
 *   A holder of a +checklocksfuncs type or a sync.OnceFunc result keeps today's report
     when it is copied, passed to a call, captured, run by go, or added to in a loop. The
