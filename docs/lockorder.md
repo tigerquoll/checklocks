@@ -179,6 +179,64 @@ derived type or an alias is never warned, and it judges a class within one
 package: a type without an edge is not warned when another type of its class in
 the package has one.
 
+## Function values passed as arguments
+
+The order is also checked where a function that holds a lock hands a function value to a helper
+that calls it. A function that calls its func-typed parameter on the calling goroutine leaves a
+record of the classes held at the call, and of what it had released by then. The record travels
+through static calls that pass the parameter on, and through an unexported func field of a struct
+declared in the same package that the parameter is stored into: the classes held wherever that
+field is called belong to the record. Where a declared function, a method expression or a bound
+method value is passed as the argument, each class that function acquires is checked against the
+record and, when the helper calls the parameter itself, against what the binder holds. Only a
+declared `A < B` is reported, at the line of the call that passes the function:
+
+```
+acquiring A (via f, passed to g and called at file.go:12) while holding B: the declared order has A before B
+```
+
+The position in the message is where the helper calls the parameter, or where it holds the class.
+This rule adds reports only: it changes no summary, pair or group,
+and a package with classes but no declared order reports nothing new. `+lockorderignore` on the
+helper, on the passed function or on the binder silences it, and on a function that calls a stored
+field it keeps that call's classes out of the field's record; on the line of the call that binds
+the function it drops that line's report; on the line of the helper's call it changes nothing.
+A deferred binding reports once.
+
+### Limits
+
+*   The argument must be a declared function, a method expression or a bound method value. A
+    literal, a variable (a phi, a package variable or a captured local), a field read and a call
+    result are silent.
+*   A function value passed to an interface method, a function value returned and called later, and
+    a value read from a field and then passed on, returned or captured are silent.
+*   An exported func field, and a field written from anything but a parameter, carry no record.
+*   `go f(x)` at the binding site and a `go` of the helper's call are silent: the helper's call
+    records nothing.
+*   The same-class rule has no form through a function value.
+*   A lock held by a caller of the binder is not seen unless the binder declares it.
+*   A parameter called inside a literal or a range-over-func body, or one that is spilled or reached
+    through a phi, records nothing; a helper that is itself a literal called in place has no fact.
+*   A field called where checklocks is silenced rather than satisfied, or a field of a type with no
+    guard called in a helper whose caller holds the lock, adds no class: the held set is that call's
+    own.
+*   The record of a field is one set for every instance, so two instances holding different
+    functions, only one of them called under a lock, are both reported.
+*   The bound function's release of a class before its acquisition is subtracted from the classes
+    the record holds, forwarders' included, one step wider than the call rule; it is not subtracted
+    from what the binder holds, so a binder holding the lock of a method that releases it and then
+    acquires an earlier class is reported.
+*   A generic helper (an instance of a generic function, or a method of a generic type) and a method
+    expression called directly are silent: their records are not read.
+*   A func field called on a struct value that is not addressable, such as `getR().cb()`, adds no
+    class.
+*   A function value kept in a slice, a map or a package variable, or passed as a variadic
+    argument, carries no record.
+*   A record moves one call further each fixpoint round, so a forwarding chain longer than the
+    round limit stops without a report.
+*   The class-order rule on static calls is silent through an interface, a function value it cannot
+    resolve, and a closure that is not called in place.
+
 ## Annotations
 
 *   `+lockclass:Name` on a type.

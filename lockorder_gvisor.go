@@ -38,6 +38,7 @@ var LockOrderAnalyzer = &analysis.Analyzer{
 		(*orderFact)(nil),
 		(*summaryFact)(nil),
 		(*hierFact)(nil),
+		(*slotFact)(nil),
 		(*funcFact)(nil),
 	},
 }
@@ -64,6 +65,9 @@ type lockOrderContext struct {
 	// hierAcc collects the hierarchical acquisitions of the function being walked in phase
 	// one; it is nil elsewhere, where nothing is recorded.
 	hierAcc *[]hierAcquire
+
+	// slots is the state of the function values passed as arguments check.
+	slots slotState
 
 	// records is the sites with no engine record; see lockorder_engine_state.go.
 	records recordCounts

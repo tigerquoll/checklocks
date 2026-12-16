@@ -124,6 +124,11 @@ var analyzerCases = []struct {
 		args: []string{"-checklocks=false", "-lockstringer=false", "-lockblocking=false", "./test/lockorder"},
 	},
 	{
+		// A function value passed to a helper that calls it is checked against the declared order.
+		name: "lockorderslot",
+		args: []string{"-checklocks=false", "-lockstringer=false", "-lockblocking=false", "./test/lockorderslot", "./test/lockorderslot/noedge"},
+	},
+	{
 		// The corpus declares classes but no order: this analysis asks
 		// only whether one is held, so an order would say nothing about
 		// it. lockorder is disabled and still runs, which is what

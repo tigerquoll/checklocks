@@ -84,7 +84,8 @@ nor `lockgap`; see their sections for why.
 
 For `lockorder`, `+lockorderignore` on a function drops its ordering reports and
 keeps its acquisitions from reaching its callers; on a single line it drops that
-line's ordering reports. It does not hide the function's waits from
+line's ordering reports, which for a function value passed as an argument is the line of the
+call that passes it. It does not hide the function's waits from
 `lockblocking`. A literal the function calls or defers in place, or its
 range-over-func loop body, follows its ignore; any other literal (started with
 `go`, passed to another function, or stored) is analyzed as a function of its

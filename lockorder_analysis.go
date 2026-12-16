@@ -181,6 +181,8 @@ func (pc *lockOrderContext) analyzeFunction(fn *ssa.Function, summary *summaryFa
 				// reporting it would punish exactly that fix.
 			case ssa.CallInstruction:
 				pc.visitCall(fn, t, cur, curInst, summary, report && !ignored)
+			case *ssa.Store:
+				pc.slotStore(fn, t)
 			default:
 				pc.visitChannelOp(fn, instr, cur, summary, report && !ignored)
 			}
@@ -378,9 +380,11 @@ func (pc *lockOrderContext) visitCall(fn *ssa.Function, call ssa.CallInstruction
 				}
 			}
 		}
+		pc.slotCall(fn, call, cur)
 		return
 	}
 	pc.checkCalleeHierarchy(fn, call, callee, cur, curInst, report)
+	pc.checkCalleeSlots(fn, call, callee, cur, report)
 	if isSelfRecursive(fn, callee) {
 		// The fixpoint already accounts for the function's own effects.
 		return
@@ -626,8 +630,13 @@ func (pc *lockOrderContext) analyzePackage(fns []*ssa.Function) {
 			if record {
 				pc.hierAcc = &acc
 			}
+			if pc.check == checkOrder {
+				pc.slots.acc = slotRecords{}
+			}
 			pc.analyzeFunction(fn, next, false)
 			pc.hierAcc = nil
+			slotRec := pc.slots.acc
+			pc.slots.acc = nil
 			if !next.equal(&before) {
 				changed = true
 			}
@@ -641,6 +650,18 @@ func (pc *lockOrderContext) analyzePackage(fns []*ssa.Function) {
 					changed = true
 				}
 			}
+			if obj := funcObject(fn); obj != nil {
+				var prev slotFact
+				pc.pass.ImportObjectFact(obj, &prev)
+				if now := slotRec.fact(); now != nil && !now.equal(&prev) {
+					pc.pass.ExportObjectFact(obj, now)
+					changed = true
+				}
+			}
+		}
+		if pc.slots.grew {
+			pc.slots.grew = false
+			changed = true
 		}
 		if !changed {
 			break

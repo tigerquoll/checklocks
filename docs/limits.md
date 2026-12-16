@@ -371,6 +371,8 @@ function clears it.
     edge is silent for a class made only of derived types or aliases, and for a type without an edge
     when another type of its class in the package has one; it is given for a tree root whose child
     type with the edge lives in an importing package.
+*   The order check through function values passed as arguments:
+    [Limits](lockorder.md#limits).
 *   `lockblocking` through an interface or a function-valued field:
     [lockblocking Scope](lockblocking.md#scope).
 *   Range-over-func bodies: the known false negative in
